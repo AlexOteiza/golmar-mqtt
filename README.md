@@ -22,6 +22,8 @@ Both go2rtc sources returned a JPEG. In this installation the panel delivered on
 
 Copy the `golmar_mqtt` directory to `/addons/local/golmar_mqtt` and run `ha store reload`. After source changes, run `ha addons rebuild local_golmar_mqtt` and restart the add-on. Keep the local configuration directory separate from the checkout. Use one installation per broker.
 
+On Windows, run `./scripts/deploy-local.ps1` from the checkout to copy the app, rebuild and restart it. The script accepts `-Share`, `-Remote`, `-Port` and `-Identity` for the local Samba and SSH endpoints. Use `-CopyOnly` to stage a build without restarting Home Assistant.
+
 The protocol modules in `golmar_mqtt/golmar` are adapted from [Sunek0/ha-golmar-g2call](https://github.com/Sunek0/ha-golmar-g2call/tree/a1b61ac0c573baf44820bd194121841b2c0c1482) under the MIT license. The original copyright and license are included. The MQTT and on-demand video design is inspired by [Ring-MQTT](https://github.com/tsightler/ring-mqtt).
 
 This is an experimental community project. Golmar and Qualvision are trademarks of their respective owners.
