@@ -1,0 +1,39 @@
+# Golmar MQTT
+
+## Install
+
+1. Add `https://github.com/AlexOteiza/golmar-mqtt` to the Home Assistant app store and install Golmar MQTT. Enable the MQTT integration and discovery.
+2. Place the four UST files from your own G2Call+ installation in this app's configuration folder (`/addon_configs/<app_slug>/` on Samba). For a local build the slug is `local_golmar_mqtt`. The [upstream extraction utility](https://github.com/Sunek0/ha-golmar-g2call/blob/main/scripts/extract_ust_assets.py) accepts the base APK and ARM64 split. Copy only `ust_ca.pem`, `ust_client.pem`, `ust_client.key` and `ust_tables.bin`. Keep these files private.
+3. Enter the G2Call+ account and password in the app options. If the Supervisor MQTT service is unavailable, enter the broker credentials in `mqtt_user` and `mqtt_password`. For Mosquitto with port 1883 published on the HA host, the default broker address is 127.0.0.1. Use a local broker with access control.
+4. Configure `channels` using the door numbers in G2Call+. Set `locks` to the corresponding channel/relay pairs. The defaults describe a test installation. Check your own layout before setting `allow_unlock` to true.
+5. Start the app. Check the log for MQTT discovery and the device state subscription.
+
+## Video
+
+For a go2rtc instance sharing the HA host network, add these entries under its existing `streams` section.
+
+```yaml
+streams:
+  golmar_door1: rtsp://127.0.0.1:19554/door1
+  golmar_door3: rtsp://127.0.0.1:19554/door3
+```
+
+Open the stream in go2rtc or use a WebRTC camera card with the stream name as its URL. Keep the player on demand. Preloading a stream or requesting a live thumbnail also starts playback. The add-on listens on loopback. A second viewer of the same channel shares the session. A different channel is busy until the first session closes. The session limit is 90 seconds. Allow the panel time to return to standby between requests.
+
+The MQTT camera receives a JPEG when the first keyframe arrives. The image is not retained by MQTT. Audio backchannel support is experimental.
+
+## Events and controls
+
+The `MQTT Golmar` sensor indicates subscription status. The server may return an empty device state. State fields appear as they are reported. The doorbell event requires a compatible source. A trusted external receiver can publish this message to `golmar/input/event` with QoS 0 and retain disabled.
+
+```json
+{"event_type":"ring","channel":1,"id":"unique-event-id"}
+```
+
+Types are `ring`, `call` and `unlock`. Use a unique ID per event. The bridge suppresses duplicates for five minutes and publishes to `golmar/event` and, for rings, `golmar/ring`. No Android notification receiver is bundled.
+
+The relay command topic is `golmar/command/door1_lock1` with payload `OPEN`. Use QoS 0, no retention and restrict access to trusted clients. Commands are serialized and never retried automatically. An accepted response confirms the command result only. A timeout is reported as unknown.
+
+## Transport
+
+The bridge uses the vendor CA for JUS, OAuth and MST. Their certificates do not match the DNS names, so these requests verify the chain without hostname verification. The OpenAPI and MQTT connections verify both. The add-on uses the host network for direct UDP video and loopback RTSP.

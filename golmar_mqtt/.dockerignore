@@ -1,0 +1,4 @@
+**
+!golmar/
+!golmar/*.py
+!bridge.py

@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.venv/
+*.pem
+*.key
+*.bin
+*.apk
+*.xapk
+*.json
+*.png
+*.log
+.env
+secrets*
