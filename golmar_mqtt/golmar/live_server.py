@@ -237,7 +237,7 @@ class LiveServer:
                 "reason": reason, "seconds": round(time.monotonic() - started, 1),
                 "frames": frames, "audio_packets": sounds, "door": self._channel, **summary,
             }
-            _LOGGER.info("Video session ended: channel=%s frames=%s", channel, frames)
+            _LOGGER.info("Video session ended: %s", self.last)
             if not self._closing:
                 self._blocked_until = time.monotonic() + 30
             self._session = None

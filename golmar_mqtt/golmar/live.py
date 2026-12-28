@@ -308,7 +308,8 @@ class PanelSession:
         now = time.monotonic()
         self.quii.receive(data, address, now, time.time())
         for frame in self.quii.frames:
-            self._last_media = now
+            if frame.is_video:
+                self._last_media = now
             self._on_frame(frame, now)
         self.quii.frames.clear()
         self._flush(now)
@@ -334,6 +335,8 @@ class PanelSession:
             return {}
         return {
             "kcp": dict(session.kcp.stats),
+            "quii_messages": {hex(kind): count for kind, count in session.main.received.items()},
+            "quii_desyncs": session.main.stream.desyncs,
             "missing_segments": len(session.kcp.missing),
             "unacked": session.kcp.unacked,
             "voice_packets": session.voice_sent,

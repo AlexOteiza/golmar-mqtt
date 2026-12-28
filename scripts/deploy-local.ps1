@@ -22,7 +22,7 @@ Get-ChildItem -LiteralPath (Join-Path $source 'golmar') -Filter '*.py' -File |
     Copy-Item -Destination $modules -Force
 
 if (!$CopyOnly) {
-    $command = 'ha store reload && ha addons rebuild local_golmar_mqtt && ha addons restart local_golmar_mqtt'
+    $command = '(ha store reload || ha store reload) && (ha addons update local_golmar_mqtt || ha addons rebuild local_golmar_mqtt) && ha addons restart local_golmar_mqtt'
     & ssh -o BatchMode=yes -p $Port -i $Identity $Remote $command
     if ($LASTEXITCODE -ne 0) {
         throw 'Home Assistant deployment failed. Check the Supervisor log.'

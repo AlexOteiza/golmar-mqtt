@@ -20,6 +20,8 @@ streams:
 
 Open the stream in go2rtc or use a WebRTC camera card with the stream name as its URL. Keep the player on demand. Preloading a stream or requesting a live thumbnail also starts playback. The add-on listens on loopback. A second viewer of the same channel shares the session. A different channel is busy until the first session closes. The session limit is 90 seconds. Allow the panel time to return to standby between requests.
 
+On the tested ART4W installation, Door1 and Door3 each delivered one distinct video frame before video stalled, while audio packets continued. Continuous live video remains unresolved. The RTSP session closes after a video stall; reopening may obtain another snapshot. The add-on does not synthesize video frames.
+
 The MQTT camera receives a JPEG when the first keyframe arrives. The image is not retained by MQTT. Audio backchannel support is experimental.
 
 ## Events and controls

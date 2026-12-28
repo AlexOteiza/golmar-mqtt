@@ -65,6 +65,8 @@ class Bridge:
         self.token = None
         self.token_lock = asyncio.Lock()
         self.device = None
+        self.media_credentials = None
+        self.media_credentials_at = 0.0
         self.uid = ""
         self.prefix = config["discovery_prefix"]
         self.discovery = {}
@@ -249,7 +251,10 @@ class Bridge:
         self.state("last_action", f"{label} {status}")
 
     async def open_video(self, handler, channel):
-        credentials = await self.jus.async_get_media_credentials(self.uid)
+        if self.media_credentials is None or time.monotonic() - self.media_credentials_at > 600:
+            self.media_credentials = await self.jus.async_get_media_credentials(self.uid)
+            self.media_credentials_at = time.monotonic()
+        credentials = self.media_credentials
         cid = client_id()
 
         async def fetch():
@@ -376,6 +381,11 @@ class Bridge:
         if len(devices) != 1:
             raise ValueError("Expected a single monitor")
         self.setup(devices[0])
+        try:
+            self.media_credentials = jus.media_credentials(devices[0])
+            self.media_credentials_at = time.monotonic()
+        except jus.JusError:
+            LOG.warning("Video credentials missing from device inventory")
         await self.server.listen(self.channels)
         self.local.loop_start()
         await asyncio.wait_for(self.connected.wait(), 30)

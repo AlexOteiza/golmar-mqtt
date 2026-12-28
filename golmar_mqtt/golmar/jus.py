@@ -54,6 +54,19 @@ def _cloud_device(uid: str, fields: dict[str, str]) -> CloudDevice:
     )
 
 
+def media_credentials(fields: dict[str, str]) -> MediaCredentials:
+    """Extract the current video credentials from a device-list response."""
+    key = fields.get("data-encode-key", "").encode()[:32]
+    password = fields.get("dynamic-password", "")
+    if len(key) != 32 or not password:
+        raise JusError("JUS: missing video credentials")
+    try:
+        expires = datetime.fromisoformat(fields.get("password-expired", ""))
+    except ValueError:
+        expires = None
+    return MediaCredentials(key, password, expires)
+
+
 class JusError(Exception):
     pass
 
@@ -144,15 +157,7 @@ class GolmarJusClient:
         for fields in await self._async_device_fields():
             if device_uid not in (fields.get("id"), fields.get("device-id")):
                 continue
-            key = fields.get("data-encode-key", "").encode()[:32]
-            password = fields.get("dynamic-password", "")
-            if len(key) != 32 or not password:
-                raise JusError("JUS: missing video credentials")
-            try:
-                expires = datetime.fromisoformat(fields.get("password-expired", ""))
-            except ValueError:
-                expires = None
-            return MediaCredentials(key, password, expires)
+            return media_credentials(fields)
         raise JusError("JUS: monitor missing from account")
 
 
