@@ -10,6 +10,7 @@ import signal
 import ssl
 import time
 import traceback
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import aiohttp
@@ -67,6 +68,7 @@ class Bridge:
         self.device = None
         self.media_credentials = None
         self.media_credentials_at = 0.0
+        self.media_retry_at = 0.0
         self.uid = ""
         self.prefix = config["discovery_prefix"]
         self.discovery = {}
@@ -253,9 +255,22 @@ class Bridge:
         self.state("last_action", f"{label} {status}")
 
     async def open_video(self, handler, channel):
-        if self.media_credentials is None or time.monotonic() - self.media_credentials_at > 600:
-            self.media_credentials = await self.jus.async_get_media_credentials(self.uid)
-            self.media_credentials_at = time.monotonic()
+        now = time.monotonic()
+        if self.media_credentials is None or (
+            now - self.media_credentials_at > 600 and now >= self.media_retry_at
+        ):
+            try:
+                credentials = await self.jus.async_get_media_credentials(self.uid)
+            except jus.JusUnavailable:
+                cached = self.media_credentials
+                if cached is None or not self._media_cache_valid(now):
+                    raise
+                self.media_retry_at = time.monotonic() + 60
+                LOG.warning("JUS unavailable; using cached video credentials")
+            else:
+                self.media_credentials = credentials
+                self.media_credentials_at = time.monotonic()
+                self.media_retry_at = 0.0
         credentials = self.media_credentials
         cid = client_id()
 
@@ -265,6 +280,13 @@ class Bridge:
         return live.PanelSession(client_id=cid, device_uid=self.uid, panel_host="",
                                  credentials=credentials, fetch_param=fetch, on_frame=handler,
                                  channel=channel)
+
+    def _media_cache_valid(self, now):
+        """Use cached credentials only within their known or bounded lifetime."""
+        expires = self.media_credentials.expires
+        if expires is not None:
+            return datetime.now(expires.tzinfo) + timedelta(seconds=30) < expires
+        return now - self.media_credentials_at < 1200
 
     def video_changed(self):
         for channel in self.channels:
