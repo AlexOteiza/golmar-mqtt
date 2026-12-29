@@ -80,6 +80,7 @@ class Bridge:
         self.ready = False
         self.connected = asyncio.Event()
         self.server = LiveServer(self.open_video, self.video_changed)
+        self.camera_options = [f"Door{channel}" for channel in self.channels]
         self.local = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="golmar-mqtt",
                                  clean_session=True)
         self.local.username_pw_set(broker["username"], broker["password"])
@@ -117,6 +118,15 @@ class Bridge:
         self.ready = self.config["allow_unlock"] and bool(device.get("out-auth-code"))
         self.device = dict(identifiers=[self.node], name=device.get("name") or "Golmar",
                            manufacturer="Golmar", model=device.get("model", "G2Call+"))
+        selection_file = DATA / "selected_camera"
+        selected = selection_file.read_text().strip() if selection_file.exists() else ""
+        if selected not in self.camera_options:
+            selected = self.camera_options[0]
+        self.server.select_channel(int(selected.removeprefix("Door")))
+        self.entity("select", "camera_select", "Portal camera",
+                    options=self.camera_options, command_topic=f"{BASE}/command/camera_select",
+                    state_topic=f"{BASE}/state/camera_select", qos=0, retain=False)
+        self.state("camera_select", selected)
         for key, label, value in [
             ("api", "API G2Call+", "connected"),
             ("push", "MQTT Golmar", "starting" if self.config["push"] else "disabled"),
@@ -165,6 +175,7 @@ class Bridge:
     def announce(self):
         self.local.subscribe("homeassistant/status", 0)
         self.local.subscribe(BASE + "/input/event", 0)
+        self.local.subscribe(BASE + "/command/camera_select", 0)
         if self.config["allow_unlock"]:
             for topic in self.commands:
                 self.local.subscribe(topic, 0)
@@ -190,7 +201,14 @@ class Bridge:
             self.loop.call_soon_threadsafe(self.receive, message.topic, message.payload)
 
     def receive(self, topic, payload):
-        if topic == BASE + "/input/event":
+        if topic == BASE + "/command/camera_select":
+            selected = payload.decode("utf-8", "replace")
+            if selected not in self.camera_options or selected == self.states.get("camera_select"):
+                return
+            self.server.select_channel(int(selected.removeprefix("Door")))
+            (DATA / "selected_camera").write_text(selected)
+            self.state("camera_select", selected)
+        elif topic == BASE + "/input/event":
             try:
                 event = json.loads(payload)
                 kind, identifier = event["event_type"], event["id"]

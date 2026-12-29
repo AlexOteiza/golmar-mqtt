@@ -36,6 +36,7 @@ class LiveServer:
         self._tickets: dict[int, str] = {}
         self._blocked_until = 0.0
         self._channel = 0
+        self._selected: int | None = None
         self._closing = False
         self._viewers: set[Feed] = set()
         self._talkers: set[Feed] = set()
@@ -59,6 +60,13 @@ class LiveServer:
 
     def streaming(self, channel: int) -> bool:
         return self._streaming and self._channel == channel
+
+    def select_channel(self, channel: int) -> None:
+        """Stop the previous session when the user selects another channel."""
+        self._selected = channel
+        if self.active and self._channel != channel:
+            self._cancel_linger()
+            self._stop_session()
 
     async def listen(self, channels):
         self._tickets = {channel: f"door{channel}" for channel in channels}
@@ -122,6 +130,7 @@ class LiveServer:
 
     async def _watch(self, writer: asyncio.StreamWriter, channel: int) -> None:
         if (feed := await self.join(channel)) is None:
+            await self._refuse(writer, "503 Service Unavailable")
             return
         try:
             writer.write(
@@ -139,12 +148,19 @@ class LiveServer:
             self.leave(feed)
 
     async def join(self, channel: int) -> Feed | None:
-        while self._closing and self._task is not None:
-            await asyncio.wait({self._task})
-        if self._server is None:
-            return None
-        if self.active and channel != self._channel:
-            return None
+        while True:
+            if self._server is None or self._selected not in (None, channel):
+                return None
+            if self._closing and self._task is not None:
+                await asyncio.wait({self._task})
+                continue
+            if self.active and channel != self._channel:
+                return None
+            delay = self._blocked_until - time.monotonic()
+            if not self.active and 0 < delay <= 3.1 and self._selected == channel:
+                await asyncio.sleep(delay)
+                continue
+            break
         self._cancel_linger()
         if not self.active:
             if time.monotonic() < self._blocked_until:
@@ -152,12 +168,22 @@ class LiveServer:
             self._channel = channel
             self._reset_picture()
             self._task = asyncio.create_task(self._run(), name="golmar_live")
+            self._task.add_done_callback(self._finish_cancelled_start)
             self._on_change()
         feed: Feed = asyncio.Queue()
         for media in self._group:
             feed.put_nowait(media)
         self._viewers.add(feed)
         return feed
+
+    def _finish_cancelled_start(self, task: asyncio.Task) -> None:
+        """Clean up if a session was cancelled before its coroutine started."""
+        if self._task is task and task.done():
+            self._task = None
+            self._closing = False
+            self._reset_picture()
+            self._dismiss_viewers()
+            self._on_change()
 
     def join_talk(self, channel: int) -> Feed | None:
         if not self.showing(channel) or self._closing:

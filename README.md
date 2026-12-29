@@ -7,8 +7,8 @@ Home Assistant add-on for a single Golmar G2Call+ monitor. It uses MQTT Discover
 ## Current capabilities
 
 - G2Call+ device inventory, MQTT device-state subscription and dynamic sensors for reported fields.
-- One video session shared by viewers of the same channel. RTSP playback starts the session and the last viewer leaving ends it after a short grace period.
-- MQTT cameras show the last image captured during playback. Use go2rtc for live video.
+- One selected video channel, controlled by the MQTT Portal camera selector. Viewers of the selected channel share its on-demand session.
+- MQTT cameras show the last image captured during playback. Use the local stream with Home Assistant or go2rtc for live video.
 - Independently configurable relay buttons with explicit command results. Door control is opt-in.
 - Doorbell and access event entities accept normalized MQTT input. The G2Call+ state subscription is working on the test monitor. Delivery of a real doorbell event through this subscription remains unverified. The bridge does not poll the event history.
 
@@ -16,7 +16,7 @@ Home Assistant add-on for a single Golmar G2Call+ monitor. It uses MQTT Discover
 
 Home Assistant OS on a Raspberry Pi 4 registered 19 MQTT entities. The test installation reported Door1 and Door3, each with two relays. The cloud accepted both account topic subscriptions and the device state registration.
 
-Both go2rtc sources returned a JPEG. In this installation the panel delivered one 352 × 288 keyframe per viewing session and continued sending audio. Continuous video is still under investigation. Relay commands were tested with a mock transport. Physical unlocking and actual doorbell delivery remain unverified.
+Both Door1 and Door3 delivered continuous video in high video mode. Two independent clients did not receive video simultaneously in the tested P2P path. Relay commands were tested with a mock transport. Physical unlocking and actual doorbell delivery remain unverified.
 
 ## Development
 

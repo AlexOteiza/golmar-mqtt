@@ -18,7 +18,9 @@ streams:
   golmar_door3: rtsp://127.0.0.1:19554/door3
 ```
 
-Open the stream in go2rtc or use a WebRTC camera card with the stream name as its URL. Keep the player on demand. Preloading a stream or requesting a live thumbnail also starts playback. The add-on listens on loopback. A second viewer of the same channel shares the session. A different channel is busy until the first session closes. The session limit is 90 seconds. Allow the panel time to return to standby between requests.
+Use the MQTT-discovered Portal camera selector to choose Door1 or Door3. Switching stops the previous session and rejects requests for the unselected channel. This also applies to direct RTSP and HTTP clients. The selected channel is saved across restarts.
+
+Open the selected stream in go2rtc, or use a Home Assistant Generic Camera with `http://127.0.0.1:19554/door1.ts` or `http://127.0.0.1:19554/door3.ts` as its stream source. Keep playback on demand. Preloading a stream or requesting a live thumbnail also starts playback. The add-on listens on loopback. Viewers of the selected channel share the session. The session limit is 90 seconds. Allow the panel time to return to standby between requests.
 
 On the tested ART4W installation, the panel delivered only one video frame in audio and picture mode. In high video mode, both Door1 and Door3 delivered continuous video in local RTSP tests. Use the official app's video mode selector to choose high or low video. The add-on reads the reported mode and exposes it as a diagnostic sensor after each session. It does not change the panel's mode automatically. Mode changes may affect other users of the panel.
 
