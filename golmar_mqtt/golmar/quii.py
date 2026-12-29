@@ -35,6 +35,7 @@ CONTROL_TYPES = (
 )
 
 CHANNEL_MAIN_DOOR, CHANNEL_PORTAL = 9, 1
+FPS_MODES = {0: "high", 1: "low", 2: "audio_and_picture"}
 SETUP_PACKET = bytes([T_SETUP]) + bytes(8) + b"\x02" + bytes(22)
 
 # --- Tests P2P
@@ -523,6 +524,7 @@ class LiveSession:
         self._voice = bytearray()
         self._voice_at = 0.0
         self.voice_sent = 0
+        self.fps_mode: str | None = None
         self._out: list[tuple[tuple[str, int], bytes]] = []
 
 
@@ -716,6 +718,10 @@ class LiveSession:
         if message.kind == T_TRANSPARENT:
             label += f"/{message.command}"
         self._event(now, "rx", channel=channel.name, msg=label)
+        if message.kind == T_TRANSPARENT and message.command == 2:
+            size = struct.unpack_from("<H", message.header, 0x0B)[0]
+            if size >= 2 and len(message.body) >= 2 and message.body[0] == 0:
+                self.fps_mode = FPS_MODES.get(message.body[1])
         if message.kind == T_SETUP:
             self._send(channel, build_play2(self._key, self._login, int(wall)), now, "0x0b")
             channel.keepalive_at = now + KEEPALIVE_EVERY

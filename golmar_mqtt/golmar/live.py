@@ -337,6 +337,7 @@ class PanelSession:
             "kcp": dict(session.kcp.stats),
             "quii_messages": {hex(kind): count for kind, count in session.main.received.items()},
             "quii_desyncs": session.main.stream.desyncs,
+            "fps_mode": session.fps_mode,
             "missing_segments": len(session.kcp.missing),
             "unacked": session.kcp.unacked,
             "voice_packets": session.voice_sent,

@@ -130,6 +130,8 @@ class Bridge:
         self.state("video_result", "idle")
         self.entity("sensor", "video_frames", "Last session frames", entity_category="diagnostic")
         self.state("video_frames", 0)
+        self.entity("sensor", "video_mode", "Last reported video mode", entity_category="diagnostic")
+        self.state("video_mode", "unknown")
         self.entity("event", "events", "Events", event_types=["ring", "call", "unlock"],
                     state_topic=f"{BASE}/event")
         self.entity("event", "ring", "Doorbell", event_types=["ring"], device_class="doorbell",
@@ -277,6 +279,7 @@ class Bridge:
         if not self.server.active and self.server.last:
             self.state("video_result", self.server.last["reason"])
             self.state("video_frames", self.server.last["frames"])
+            self.state("video_mode", self.server.last.get("fps_mode") or "unknown")
 
     async def snapshot(self, channel, frame):
         process = await asyncio.create_subprocess_exec(

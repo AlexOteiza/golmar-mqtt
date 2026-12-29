@@ -257,7 +257,7 @@ class RtspConnection:
             while True:
                 try:
                     media = await asyncio.wait_for(feed.get(), IDLE_REPORT)
-                except TimeoutError:
+                except asyncio.TimeoutError:
                     self._writer.write(alive.report())
                 else:
                     if media is None:
