@@ -23,6 +23,23 @@ class FakeSession:
 
 
 class CameraSelectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_switch_immediately_closes_old_viewers(self):
+        async def open_session(handler, channel):
+            return FakeSession()
+
+        server = LiveServer(open_session)
+        server._server = Mock()
+        server.select_channel(1)
+        feed = await server.join(1)
+        await asyncio.sleep(0)
+        server._streaming = True
+        feed.put_nowait("old frame")
+        server.select_channel(3)
+        self.assertIsNone(feed.get_nowait())
+        self.assertFalse(server.streaming(1))
+        self.assertIsNone(await server.join(1))
+        await server.stop()
+
     async def test_startup_retries_without_dropping_viewer(self):
         attempts = 0
 

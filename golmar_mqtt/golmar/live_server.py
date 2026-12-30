@@ -217,17 +217,25 @@ class LiveServer:
 
     def _dismiss_viewers(self) -> None:
         for feed in self._viewers | self._talkers:
+            while not feed.empty():
+                feed.get_nowait()
             feed.put_nowait(None)
         self._viewers.clear()
         self._talkers.clear()
 
     def _stop_session(self) -> None:
-        self._linger = None
+        self._cancel_linger()
+        was_streaming = self._streaming
         if self.active:
             self._closing = True
             self._blocked_until = time.monotonic() + 3
+            self._streaming = False
+            self._dismiss_viewers()
+            self._on_change()
         if self._session is not None:
             self._session.stop()
+            if self.active and not was_streaming:
+                self._task.cancel()
         elif self.active:
             self._task.cancel()
 
@@ -238,6 +246,8 @@ class LiveServer:
 
         def on_frame(frame: quii.Frame, now: float) -> None:
             nonlocal frames, sounds
+            if self._closing:
+                return
             if frame.is_video:
                 frames += 1
                 was_streaming = self._streaming

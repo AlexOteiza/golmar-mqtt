@@ -28,7 +28,7 @@ On the tested ART4W installation, the panel delivered only one video frame in au
 
 The RTSP session closes after a video stall. Reopening may obtain another snapshot. The add-on does not synthesize video frames.
 
-The MQTT camera receives a JPEG when the first keyframe arrives. The image is not retained by MQTT. Audio backchannel support is experimental.
+The MQTT camera receives a retained JPEG when the first keyframe arrives. Audio backchannel support is experimental.
 
 ## Events and controls
 
