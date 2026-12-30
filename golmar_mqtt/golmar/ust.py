@@ -18,6 +18,7 @@ UST_TOPIC = "app/ust/json"
 VERSION = "v3.3.6"
 BROKER = ("mqttsr1.qvcloud.net", 1886)
 ANSWER_TIMEOUT = 5.0
+FIRST_ANSWER_TIMEOUT = 2.5
 AWAKE_TIMEOUT = 35.0
 SETTLE = 1.5
 
@@ -178,6 +179,14 @@ class UstLink:
         topic = self._own_topic if own else UST_TOPIC
         self._mqtt.publish(topic, ust_message(command, self.client_id, content, full=full))
 
+    def wait_for_state(self, device_uid: str, timeout: float) -> None:
+        """Allow registration to finish early when the monitor state is known."""
+        deadline = time.monotonic() + timeout
+        while self.asleep is None and not self._closing:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or self._next(remaining, device_uid) is None:
+                break
+
     def connect(
         self, device_uid: str, make_request: Callable[[], dict[str, Any]], timeout: float
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -193,26 +202,41 @@ class UstLink:
             requests[request["session-flag"]] = request
             self.publish("p2pconnect", request)
             was_asleep = self.asleep
-            until = min(deadline, time.monotonic() + ANSWER_TIMEOUT)
+            wait = FIRST_ANSWER_TIMEOUT if len(requests) == 1 and self.asleep else ANSWER_TIMEOUT
+            until = min(deadline, time.monotonic() + wait)
             while not self._closing and (left := until - time.monotonic()) > 0:
-                message = self._next(left, device_uid)
-                if message and message.get("header", {}).get("command") == "p2pconnect":
-                    answer = message.get("content") or {}
-                    flag = answer.get("session-flag") or request["session-flag"]
-                    if flag in requests:
-                        return requests[flag], answer
+                if answer := self._read_answer(left, device_uid, requests, request):
+                    return answer
                 if self.asleep and not was_asleep:
                     break
+            # A recently closed session can leave the monitor marked as awake.
+            # Retry once before waiting for a state change that may take 35 s.
+            if not self.asleep and len(requests) == 1:
+                continue
             if not self.asleep:
                 until = min(deadline, time.monotonic() + AWAKE_TIMEOUT)
                 while not self._closing and not self.asleep:
                     if (left := until - time.monotonic()) <= 0:
                         break
-                    self._next(left, device_uid)
+                    if answer := self._read_answer(left, device_uid, requests, request):
+                        return answer
             while not self._closing and self.asleep:
                 if (left := self._asleep_since + SETTLE - time.monotonic()) <= 0:
                     break
-                self._next(left, device_uid)
+                if answer := self._read_answer(left, device_uid, requests, request):
+                    return answer
+        return None
+
+    def _read_answer(
+        self, timeout: float, device_uid: str, requests: dict[str, dict[str, Any]],
+        current: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        message = self._next(timeout, device_uid)
+        if message and message.get("header", {}).get("command") == "p2pconnect":
+            answer = message.get("content") or {}
+            flag = answer.get("session-flag") or current["session-flag"]
+            if flag in requests:
+                return requests[flag], answer
         return None
 
     def _next(self, timeout: float, device_uid: str) -> dict[str, Any] | None:

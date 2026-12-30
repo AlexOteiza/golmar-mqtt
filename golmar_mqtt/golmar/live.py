@@ -144,8 +144,15 @@ class PanelSession:
             sock = self._transport.get_extra_info("socket")
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
             self._local = (local_address(self._panel_host), sock.getsockname()[1])
-            self.link = await self._open_link()
-            info = await self._negotiate(self.link)
+            public_address = asyncio.create_task(self._public_address())
+            try:
+                self.link = await self._open_link()
+                public = await public_address or ("", 0)
+            finally:
+                if not public_address.done():
+                    public_address.cancel()
+                await asyncio.gather(public_address, return_exceptions=True)
+            info = await self._negotiate(self.link, public)
             if info is None:
                 return "cancelled"
             self.quii = quii.LiveSession(
@@ -178,11 +185,12 @@ class PanelSession:
         except OSError as err:
             raise LiveError(f"Cannot connect to UST: {err}") from err
 
-    async def _negotiate(self, link: ust.UstLink) -> quii.P2pInfo | None:
-        public = await self._public_address() or ("", 0)
+    async def _negotiate(self, link: ust.UstLink, public: Address) -> quii.P2pInfo | None:
         link.publish("register", full=True, own=True)
         link.publish("sub-device-state", {"devid": [self._device_uid]}, full=True)
-        await asyncio.sleep(0.5)
+        await asyncio.to_thread(link.wait_for_state, self._device_uid, 0.5)
+        if self._stop.is_set():
+            return None
         link.publish(
             "update-netinfo",
             {
@@ -191,7 +199,10 @@ class PanelSession:
             },
             full=True,
         )
-        await asyncio.sleep(1.0)
+        await asyncio.to_thread(link.wait_for_state, self._device_uid, 0.8)
+        if self._stop.is_set():
+            return None
+        await asyncio.sleep(0.2)
 
         def make_request() -> dict[str, Any]:
             counter = random.randrange(1, 1000)
