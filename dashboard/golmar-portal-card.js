@@ -24,7 +24,10 @@ class GolmarPortalCard extends HTMLElement {
         .poster img { width: 100%; height: 100%; object-fit: cover; }
         .play {
           position: absolute; inset: 0; display: grid; place-items: center;
-          font-size: 32px; text-shadow: 0 1px 5px #000;
+        }
+        .play ha-icon {
+          --mdc-icon-size: 32px; padding: 10px; border-radius: 50%;
+          background: #000a; color: white;
         }
         .loading, .retry {
           display: flex; flex-direction: column; align-items: center;
@@ -42,8 +45,8 @@ class GolmarPortalCard extends HTMLElement {
       <ha-card>
         <div class="viewport">
           <div class="stage"></div>
-          <button class="poster" aria-label="View portal camera">
-            <img alt="" hidden><span class="play" aria-hidden="true">▶</span>
+          <button class="poster" aria-label="Play portal camera">
+            <img alt="" hidden><span class="play" aria-hidden="true"><ha-icon icon="mdi:play"></ha-icon></span>
           </button>
           <div class="loading" role="status" hidden>
             <span class="spinner" aria-hidden="true"></span><span>Cargando…</span>
@@ -99,11 +102,9 @@ class GolmarPortalCard extends HTMLElement {
       return;
     }
     if (door !== this._door) {
-      const switching = this._door !== undefined;
       this._stop();
       this._door = door;
       this._showPoster();
-      if (switching) this._start();
     } else if (!this._requested) {
       this._updatePosterImage();
     }

@@ -1,8 +1,8 @@
 # Portal dashboard card
 
-The card requires the WebRTC Camera integration and its dashboard resource, the Golmar MQTT selector, and Home Assistant camera entities for each stream and snapshot. It starts playback on a tap or when the selected door changes. It closes the previous player when switching or leaving the view.
+The card requires the WebRTC Camera integration and its dashboard resource, the Golmar MQTT selector, and Home Assistant camera entities for each stream and snapshot. Switching doors closes the previous player and shows the selected door's last snapshot. Tap the image or its play icon to start playback. Leaving the view closes the player.
 
-Copy `golmar-portal-card.js` to `/config/www/` and register `/local/golmar-portal-card.js?v=1` as a JavaScript module under dashboard resources. Increment the version query when updating the file to refresh browser caches.
+Copy `golmar-portal-card.js` to `/config/www/` and register `/local/golmar-portal-card.js?v=2` as a JavaScript module under dashboard resources. Increment the version query when updating the file to refresh browser caches.
 
 Example card configuration
 

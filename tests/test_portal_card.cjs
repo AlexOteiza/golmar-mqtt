@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
-test("switching closes the old player and waits for the new video", async () => {
+test("switching shows the selected snapshot and waits for a tap", async () => {
   const players = [];
   class Element extends EventTarget {
     constructor() {
@@ -51,16 +51,38 @@ test("switching closes the old player and waits for the new video", async () => 
     Door1: { camera: "camera.one", snapshot: "camera.image1" },
     Door3: { camera: "camera.three", snapshot: "camera.image3" }
   }});
-  card.hass = { states: { "select.portal": { state: "Door1" } } };
+  const selectDoor = door => {
+    card.hass = { states: {
+      "select.portal": { state: door },
+      "camera.image1": { attributes: { entity_picture: "/one.jpg" } },
+      "camera.image3": { attributes: { entity_picture: "/three.jpg" } }
+    }};
+  };
+  selectDoor("Door1");
+  assert.equal(card._poster.image.src, "/one.jpg");
+  selectDoor("Door3");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(card._poster.image.src, "/three.jpg");
+  assert.equal(card._poster.hidden, false);
+  assert.equal(card._loading.hidden, true);
   assert.equal(players.length, 0);
-  await card._start();
+  selectDoor("Door1");
+  card._poster.dispatchEvent(new Event("click"));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(players[0].config.entity, "camera.one");
   assert.equal(card._loading.hidden, false);
   players[0].video.dispatchEvent(new Event("playing"));
   assert.equal(card._loading.hidden, true);
-  card.hass = { states: { "select.portal": { state: "Door3" } } };
+  selectDoor("Door3");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(players[0].closed, true);
   assert.equal(players[0].removed, true);
+  assert.equal(players.length, 1);
+  assert.equal(card._poster.image.src, "/three.jpg");
+  assert.equal(card._poster.hidden, false);
+  assert.equal(card._loading.hidden, true);
+  card._poster.dispatchEvent(new Event("click"));
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(players[1].config.entity, "camera.three");
   assert.equal(card._loading.hidden, false);
   players[0].video.dispatchEvent(new Event("playing"));
