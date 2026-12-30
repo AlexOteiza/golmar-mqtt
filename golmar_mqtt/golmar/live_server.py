@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import quii
+from .jus import JusUnavailable
 from .live import FrameHandler, LiveError, PanelSession
 from .mpegts import FrameClock, TsMuxer
 from .rtsp import Feed, Media, RtspConnection
@@ -20,6 +21,7 @@ _LOGGER = logging.getLogger(__name__)
 LINGER = 5.0
 STOP_TIMEOUT = 5.0
 REQUEST_TIMEOUT = 5.0
+RETRY_DELAY = 2.0
 MAX_BACKLOG = 600
 
 SessionFactory = Callable[[FrameHandler, int], Awaitable[PanelSession]]
@@ -238,7 +240,11 @@ class LiveServer:
             nonlocal frames, sounds
             if frame.is_video:
                 frames += 1
+                was_streaming = self._streaming
                 self._show(frame, now)
+                if not was_streaming and self._streaming:
+                    _LOGGER.info("Door%d first video after %.1fs", self._channel,
+                                 time.monotonic() - started)
             elif frame.is_audio:
                 sounds += 1
                 if self._group:
@@ -247,10 +253,22 @@ class LiveServer:
 
         try:
             channel = self._channel
-            self._session = await self._open_session(on_frame, channel)
-            if self._closing:
-                return
-            reason = await self._session.run()
+            for attempt in range(2):
+                try:
+                    self._session = await self._open_session(on_frame, channel)
+                    if self._closing:
+                        return
+                    reason = await self._session.run()
+                    break
+                except (LiveError, JusUnavailable) as err:
+                    if frames or self._closing or attempt == 1:
+                        raise
+                    self._session = None
+                    _LOGGER.warning("Door%d startup failed (%s); retrying", channel,
+                                    type(err).__name__)
+                    await asyncio.sleep(RETRY_DELAY)
+                    if self._closing:
+                        return
         except LiveError as err:
             reason = str(err)
             _LOGGER.warning("Video session failed: %s", reason)
@@ -264,8 +282,8 @@ class LiveServer:
                 "frames": frames, "audio_packets": sounds, "door": self._channel, **summary,
             }
             _LOGGER.info("Video session ended: %s", self.last)
-            if not self._closing:
-                self._blocked_until = time.monotonic() + 30
+            if not self._closing and reason not in ("closed", "time limit", "cancelled"):
+                self._blocked_until = time.monotonic() + RETRY_DELAY
             self._session = None
             self._closing = False
             self._task = None

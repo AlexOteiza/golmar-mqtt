@@ -2,8 +2,9 @@
 
 import asyncio
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from golmar.live import LiveError
 from golmar.live_server import LiveServer
 
 
@@ -22,6 +23,26 @@ class FakeSession:
 
 
 class CameraSelectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_retries_without_dropping_viewer(self):
+        attempts = 0
+
+        async def open_session(handler, channel):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise LiveError("Temporary failure")
+            return FakeSession()
+
+        server = LiveServer(open_session)
+        server._server = Mock()
+        server.select_channel(1)
+        with patch("golmar.live_server.RETRY_DELAY", 0.01):
+            feed = await server.join(1)
+            await asyncio.sleep(0.05)
+        self.assertEqual(attempts, 2)
+        self.assertIn(feed, server._viewers)
+        await server.stop()
+
     async def test_switch_rejects_old_channel_and_starts_new_one(self):
         async def open_session(handler, channel):
             return FakeSession()

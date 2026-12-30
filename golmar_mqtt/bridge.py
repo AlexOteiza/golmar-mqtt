@@ -69,6 +69,7 @@ class Bridge:
         self.media_credentials = None
         self.media_credentials_at = 0.0
         self.media_retry_at = 0.0
+        self.media_refresh_task = None
         self.uid = ""
         self.prefix = config["discovery_prefix"]
         self.discovery = {}
@@ -274,21 +275,11 @@ class Bridge:
 
     async def open_video(self, handler, channel):
         now = time.monotonic()
-        if self.media_credentials is None or (
-            now - self.media_credentials_at > 600 and now >= self.media_retry_at
-        ):
-            try:
-                credentials = await self.jus.async_get_media_credentials(self.uid)
-            except jus.JusUnavailable:
-                cached = self.media_credentials
-                if cached is None or not self._media_cache_valid(now):
-                    raise
-                self.media_retry_at = time.monotonic() + 60
-                LOG.warning("JUS unavailable; using cached video credentials")
-            else:
-                self.media_credentials = credentials
-                self.media_credentials_at = time.monotonic()
-                self.media_retry_at = 0.0
+        if self.media_credentials is None or not self._media_cache_valid(now):
+            await self._refresh_media_credentials()
+        elif (now - self.media_credentials_at > 600 and now >= self.media_retry_at
+              and (self.media_refresh_task is None or self.media_refresh_task.done())):
+            self.media_refresh_task = asyncio.create_task(self._refresh_media_in_background())
         credentials = self.media_credentials
         cid = client_id()
 
@@ -298,6 +289,18 @@ class Bridge:
         return live.PanelSession(client_id=cid, device_uid=self.uid, panel_host="",
                                  credentials=credentials, fetch_param=fetch, on_frame=handler,
                                  channel=channel)
+
+    async def _refresh_media_credentials(self):
+        self.media_credentials = await self.jus.async_get_media_credentials(self.uid)
+        self.media_credentials_at = time.monotonic()
+        self.media_retry_at = 0.0
+
+    async def _refresh_media_in_background(self):
+        try:
+            await self._refresh_media_credentials()
+        except jus.JusError as err:
+            self.media_retry_at = time.monotonic() + 60
+            LOG.warning("Video credential refresh failed; retaining valid cache: %s", type(err).__name__)
 
     def _media_cache_valid(self, now):
         """Use cached credentials only within their known or bounded lifetime."""
@@ -329,7 +332,7 @@ class Bridge:
             stderr=asyncio.subprocess.DEVNULL)
         image, _ = await process.communicate(frame)
         if image.startswith(b"\xff\xd8"):
-            self.publish(f"{BASE}/snapshot/{channel}", image)
+            self.publish(f"{BASE}/snapshot/{channel}", image, retain=True)
 
     def shadow(self, fields):
         for key in ("F1_state", "Private_mode_state", "Disarm_mode", "Alarm_zone_mode",
@@ -442,6 +445,9 @@ class Bridge:
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            if self.media_refresh_task:
+                self.media_refresh_task.cancel()
+                await asyncio.gather(self.media_refresh_task, return_exceptions=True)
             await self.server.stop()
             self.publish(STATUS, "offline", True)
             self.local.disconnect()
