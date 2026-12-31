@@ -23,6 +23,6 @@ doors:
 
 The optional `status` is the add-on's video session sensor. With it, the card says that the device is busy as soon as the monitor reports it, instead of loading until it gives up.
 
-The optional `stream` is the name of the door's RTSP source in go2rtc, as described in the app documentation. Playback uses it instead of the `camera` entity. The player can then finish connecting while the monitor wakes up, so it does not miss the first full picture. The panel sends one every 4 seconds.
+The optional `stream` is the name of the door's RTSP source in go2rtc, as described in the app documentation. Playback uses it instead of the `camera` entity. Both start equally fast in tests, so it is only needed when a door has no camera entity.
 
 Use the camera entity IDs from your own Home Assistant installation. The generic camera stream sources should point to the add-on's matching `door1.ts` and `door3.ts` endpoints. Keep stream preloading disabled.
