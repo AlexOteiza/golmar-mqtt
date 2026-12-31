@@ -97,6 +97,12 @@ class VideoNegotiationTest(unittest.TestCase):
         self.assertFalse(link.used_elsewhere)
         self.assertEqual(link.changes, [True, False])
 
+    def test_monitor_used_soon_after_our_video_is_in_use(self):
+        link = make_link(True)
+        link.closed_at = time.monotonic() - ust.OWN_WAKE - 1
+        self.report(link, "aoffline")
+        self.assertTrue(link.used_elsewhere)
+
     def test_use_by_someone_else_is_not_assumed_forever(self):
         link = make_link(True)
         self.report(link, "aoffline")
@@ -110,6 +116,9 @@ class VideoNegotiationTest(unittest.TestCase):
         self.assertFalse(link.used_elsewhere)
         cancelled = make_link(True)
         cancelled.closed_at = time.monotonic()
+        self.report(cancelled, "aoffline")
+        self.assertFalse(cancelled.used_elsewhere)
+        self.report(cancelled, "aonline")
         self.report(cancelled, "aoffline")
         self.assertFalse(cancelled.used_elsewhere)
         unknown = make_link(None)

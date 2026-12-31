@@ -25,7 +25,9 @@ AWAKE_GRACE = 12.0
 SETTLE = 3.0
 # The official app ends a view after 90 s, so a longer use is not assumed.
 IN_USE_MAX = 120.0
-OWN_WAKE = 30.0
+# After a session the monitor takes about 5 s to sleep, and it may briefly
+# report that it is asleep and awake again.
+OWN_WAKE = 10.0
 MAX_INBOX = 100
 
 
@@ -341,10 +343,9 @@ class UstLink:
                 self._in_use_since = now
             if asleep and self.asleep is False:
                 self._asleep_since = time.monotonic()
-                if self.closed_at is not None:
+                if self.closed_at is not None and now - self.closed_at < IN_USE_MAX:
                     _LOGGER.info("Monitor asleep %.1fs after the last video session",
-                                 self._asleep_since - self.closed_at)
-                    self.closed_at = None
+                                 now - self.closed_at)
             elif not asleep and self.asleep:
                 _LOGGER.info("Monitor awake%s", " for another user" if self.used_elsewhere else "")
             self.asleep = asleep
