@@ -354,6 +354,8 @@ class Bridge:
             status = "standby"
         elif self.server.active:
             status = "live" if self.server._streaming else "connecting"
+        elif self.server.busy:
+            status = "busy"
         self.state("video", status)
         if not self.server.active and self.server.last:
             self.state("video_result", self.server.last["reason"])

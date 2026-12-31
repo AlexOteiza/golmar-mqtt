@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import fake_panel
+from bridge import Bridge
 from golmar import live, live_server, quii
 from golmar.link import LinkKeeper
 
@@ -91,6 +92,49 @@ class PanelSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.first_picture(await self.server.join(1)), 1)
         self.assertEqual(self.panel.played, [1, 1])
         self.assertEqual(len(self.panel.links), 1)
+
+    async def test_busy_monitor_is_reported_without_a_retry(self):
+        self.panel.hang_up = 1
+        with patch.object(live_server, "BUSY_SHOWN", 0.3):
+            self.assertIsNone(await asyncio.wait_for((await self.server.join(1)).get(), 5))
+            self.assertTrue(self.server.busy)
+            self.assertEqual(self.server.last["reason"], "Device busy")
+            self.assertEqual(self.server.last["hang_up"], 1)
+            self.assertEqual(self.panel.played, [1])
+            await self.wait_until(lambda: not self.server.busy)
+
+    async def test_request_after_a_busy_monitor_plays(self):
+        self.panel.hang_up = 3
+        await asyncio.wait_for((await self.server.join(1)).get(), 5)
+        self.assertTrue(self.server.busy)
+        self.panel.hang_up = None
+        self.assertEqual(await self.first_picture(await self.server.join(1)), 1)
+        self.assertFalse(self.server.busy)
+
+    async def test_view_ended_because_the_monitor_is_needed(self):
+        await self.first_picture(await self.server.join(1))
+        link = next(iter(self.panel.links.values()))
+        self.panel.end_view(link, next(iter(link["views"])), 1)
+        await self.wait_until(lambda: not self.server.active)
+        self.assertTrue(self.server.busy)
+        self.assertEqual(self.server.last["reason"], "Device busy")
+
+    async def test_other_hang_up_reasons_are_not_busy(self):
+        self.panel.hang_up = 0
+        await asyncio.wait_for((await self.server.join(1)).get(), 5)
+        await self.wait_until(lambda: not self.server.active)
+        self.assertFalse(self.server.busy)
+        self.assertEqual(self.server.last["reason"], "Disconnected by the monitor")
+        self.assertEqual(self.panel.played, [1, 1])
+
+    async def test_video_sensor_shows_busy(self):
+        bridge = Bridge.__new__(Bridge)
+        bridge.channels, bridge.server, shown = [1, 3], self.server, {}
+        bridge.state = shown.__setitem__
+        self.server._on_change = bridge.video_changed
+        self.panel.hang_up = 1
+        await asyncio.wait_for((await self.server.join(1)).get(), 5)
+        self.assertEqual((shown["video"], shown["video_result"]), ("busy", "Device busy"))
 
     async def test_signed_in_connection_serves_the_next_video(self):
         hold = patch.object(live_server, "HOLD", 0.1)

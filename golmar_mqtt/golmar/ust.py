@@ -331,6 +331,8 @@ class UstLink:
                     _LOGGER.info("Monitor asleep %.1fs after the last video session",
                                  self._asleep_since - self.closed_at)
                     self.closed_at = None
+            elif not asleep and self.asleep:
+                _LOGGER.info("Monitor awake")
             self.asleep = asleep
 
     def wake(self) -> None:

@@ -36,6 +36,16 @@ CONTROL_TYPES = (
 
 CHANNEL_MAIN_DOOR, CHANNEL_PORTAL = 9, 1
 FPS_MODES = {0: "high", 1: "low", 2: "audio_and_picture"}
+HANG_UP = 1
+# Reasons the monitor gives when it ends a view, as listed in the official app.
+HANG_UP_REASONS = {
+    0: "Disconnected by the monitor", 1: "Device busy", 2: "Channel offline",
+    3: "Device busy (connection limit)", 4: "Stream not supported", 5: "Video encoding off",
+    6: "Preview timeout", 7: "No permission", 8: "Outside the sharing period",
+    10: "Device locked", 11: "Video off", 15: "Privacy mode",
+    16: "Interrupted by another client talking",
+}
+HANG_UP_BUSY = (1, 3)
 SETUP_PACKET = bytes([T_SETUP]) + bytes(8) + b"\x02" + bytes(22)
 
 # --- Tests P2P
@@ -526,6 +536,7 @@ class LiveSession:
         self._voice_at = 0.0
         self.voice_sent = 0
         self.fps_mode: str | None = None
+        self.hang_up: int | None = None
         self._out: list[tuple[tuple[str, int], bytes]] = []
 
 
@@ -726,10 +737,13 @@ class LiveSession:
         if message.kind == T_TRANSPARENT:
             label += f"/{message.command}"
         self._event(now, "rx", channel=channel.name, msg=label)
-        if message.kind == T_TRANSPARENT and message.command == 2:
+        if message.kind == T_TRANSPARENT:
             size = struct.unpack_from("<H", message.header, 0x0B)[0]
-            if size >= 2 and len(message.body) >= 2 and message.body[0] == 0:
-                self.fps_mode = FPS_MODES.get(message.body[1])
+            text = message.body[:size]
+            if message.command == 2 and len(text) >= 2 and text[0] == 0:
+                self.fps_mode = FPS_MODES.get(text[1])
+            elif message.command == HANG_UP and text and not self.switching:
+                self.hang_up = text[0]
         if message.kind == T_SETUP:
             self._send(channel, build_play2(self._key, self._login, int(wall)), now, "0x0b")
             channel.keepalive_at = now + KEEPALIVE_EVERY

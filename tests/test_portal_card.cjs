@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const path = require("node:path");
 
-test("switching shows the selected snapshot and waits for a tap", async () => {
+function loadCard() {
   const players = [];
   class Element extends EventTarget {
     constructor() {
@@ -46,7 +46,47 @@ test("switching shows the selected snapshot and waits for a tap", async () => {
     HTMLElement: CardBase, customElements, document, AbortController,
     setTimeout, clearTimeout, console
   });
-  const card = new Card();
+  return { card: new Card(), players };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("a busy monitor is shown at once and a tap retries", async () => {
+  const { card, players } = loadCard();
+  card.setConfig({ selector: "select.portal", status: "sensor.video", doors: {
+    Door1: { camera: "camera.one", snapshot: "camera.image1" }
+  }});
+  const report = (state, last_changed) => {
+    card.hass = { states: {
+      "select.portal": { state: "Door1" }, "sensor.video": { state, last_changed }
+    }};
+  };
+  report("busy", "1");
+  assert.equal(card._poster.hidden, false);
+  card._poster.dispatchEvent(new Event("click"));
+  await settle();
+  report("busy", "1");
+  assert.equal(card._loading.hidden, false);
+  report("connecting", "2");
+  report("busy", "3");
+  assert.equal(players[0].removed, true);
+  assert.equal(card._loading.hidden, true);
+  assert.equal(card._retry.hidden, false);
+  assert.match(card._retry.textContent, /^Dispositivo ocupado/);
+  card._retry.dispatchEvent(new Event("click"));
+  await settle();
+  report("busy", "3");
+  assert.equal(players.length, 2);
+  assert.equal(card._retry.hidden, true);
+  assert.equal(card._loading.hidden, false);
+  players[1].video.dispatchEvent(new Event("playing"));
+  report("live", "4");
+  assert.equal(card._loading.hidden, true);
+  card.disconnectedCallback();
+});
+
+test("switching shows the selected snapshot and waits for a tap", async () => {
+  const { card, players } = loadCard();
   card.setConfig({ selector: "select.portal", doors: {
     Door1: { camera: "camera.one", snapshot: "camera.image1" },
     Door3: { camera: "camera.three", stream: "golmar_door3", snapshot: "camera.image3" }

@@ -19,6 +19,7 @@ def picture(channel):
 class FakePanel(asyncio.DatagramProtocol):
     def __init__(self):
         self.silent = False
+        self.hang_up = None
         self.links = {}
         self.played = []
         self.stopped = 0
@@ -63,12 +64,23 @@ class FakePanel(asyncio.DatagramProtocol):
                 channel = struct.unpack_from("<H", body, 0x0D)[0]
                 self.played.append(channel)
                 link["views"][source] = channel
+                if self.hang_up is not None:
+                    self.end_view(link, source, self.hang_up)
             elif quii.decrypt(KEY, body[:32])[0] == quii.T_STOP and source in link["views"]:
                 self.stopped += 1
                 del link["views"][source]
         elif command == quii.RB_DISCONNECT:
             source, dest = struct.unpack_from("<I", message, 0x2C)[0], 0
             link["kcp"].send(quii.rb_disconnect(source, dest))
+
+    def end_view(self, link, source, reason):
+        """End a view as the monitor does, giving a reason code."""
+        message = quii.seal(KEY, quii.T_TRANSPARENT, bytes([reason]), timestamp=0,
+                            tail=struct.pack("<HH", 1, quii.HANG_UP))
+        link["kcp"].send(quii.rb_data(source, 0, link["seq"], message))
+        link["seq"] += 1
+        link["kcp"].send(quii.rb_disconnect(source, 0))
+        del link["views"][source]
 
     async def send_video(self):
         while True:

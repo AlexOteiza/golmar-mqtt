@@ -1,4 +1,7 @@
 // Home Assistant card for a single, on-demand Golmar portal stream.
+const UNAVAILABLE = "Vídeo no disponible · Toca para reintentar";
+const BUSY = "Dispositivo ocupado · Toca para reintentar";
+
 class GolmarPortalCard extends HTMLElement {
   constructor() {
     super();
@@ -51,7 +54,7 @@ class GolmarPortalCard extends HTMLElement {
           <div class="loading" role="status" hidden>
             <span class="spinner" aria-hidden="true"></span><span>Cargando…</span>
           </div>
-          <button class="retry" hidden>Video unavailable · Tap to retry</button>
+          <button class="retry" hidden></button>
         </div>
       </ha-card>`;
     this._stage = this.shadowRoot.querySelector(".stage");
@@ -77,6 +80,8 @@ class GolmarPortalCard extends HTMLElement {
     this._hass = hass;
     if (this._player) this._player.hass = hass;
     this._update();
+    const busy = this._busySince();
+    if (this._requested && busy && busy !== this._knownBusy) this._fail(BUSY);
   }
 
   connectedCallback() { this._update(); }
@@ -108,6 +113,20 @@ class GolmarPortalCard extends HTMLElement {
     } else if (!this._requested) {
       this._updatePosterImage();
     }
+  }
+
+  // When the monitor last reported that it is in use, if it still applies.
+  _busySince() {
+    const status = this._hass?.states[this._config?.status];
+    return status?.state === "busy" ? status.last_changed : undefined;
+  }
+
+  _fail(message) {
+    this._stop();
+    this._knownBusy = this._busySince();
+    this._loading.hidden = true;
+    this._retry.textContent = message;
+    this._retry.hidden = false;
   }
 
   _updatePosterImage() {
@@ -148,15 +167,13 @@ class GolmarPortalCard extends HTMLElement {
     if (!entry || !this.isConnected) return;
     this._stop();
     this._requested = true;
+    this._knownBusy = this._busySince();
     this._poster.hidden = true;
     this._retry.hidden = true;
     this._loading.hidden = false;
     const generation = this._generation;
     this._timeout = setTimeout(() => {
-      if (generation !== this._generation) return;
-      this._stop();
-      this._loading.hidden = true;
-      this._retry.hidden = false;
+      if (generation === this._generation) this._fail(UNAVAILABLE);
     }, 60000);
     try {
       await customElements.whenDefined("webrtc-camera");
@@ -191,9 +208,7 @@ class GolmarPortalCard extends HTMLElement {
       }, options);
     } catch (error) {
       if (generation !== this._generation) return;
-      this._stop();
-      this._loading.hidden = true;
-      this._retry.hidden = false;
+      this._fail(UNAVAILABLE);
       console.error("Golmar portal playback failed", error);
     }
   }

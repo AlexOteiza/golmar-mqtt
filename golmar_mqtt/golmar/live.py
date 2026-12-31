@@ -47,6 +47,10 @@ class LiveError(Exception):
     pass
 
 
+class PanelBusy(LiveError):
+    """The monitor refused or ended the view because it is in use."""
+
+
 @dataclass(frozen=True, slots=True)
 class MediaCredentials:
 
@@ -238,11 +242,14 @@ class PanelSession:
         if self._stop.is_set():
             return None
         if connected is None:
-            raise LiveError("No response to video request")
+            raise LiveError("No answer while the monitor is awake" if link.asleep is False
+                            else "No response to video request")
         self._mark("answer")
         request, answer = connected
         host = (answer.get("loc-ip") or [None])[0]
         if not host:
+            numbers = {key: value for key, value in answer.items() if isinstance(value, int)}
+            _LOGGER.warning("Video request answered without an address: %s", numbers)
             raise LiveError("Missing panel LAN address")
         return quii.P2pInfo(
             flag=answer.get("session-flag") or request["session-flag"],
@@ -301,7 +308,10 @@ class PanelSession:
                 self._send(info.lan, quii.build_mtu_probe(info, size, quii.ms(time.time()), nonce))
             self._pump(now)
             viewed = now - self._view_at
-            if session.main.closed and not session.switching:
+            if session.hang_up is not None:
+                reason = quii.HANG_UP_REASONS.get(
+                    session.hang_up, f"Ended by the monitor (code {session.hang_up})")
+            elif session.main.closed and not session.switching:
                 reason = "Panel closed the connection"
             elif self._stop.is_set():
                 reason = "closed"
@@ -326,6 +336,8 @@ class PanelSession:
         while not session.closed and (now := time.monotonic()) < deadline:
             self._pump(now)
             await asyncio.sleep(TICK)
+        if session.hang_up in quii.HANG_UP_BUSY:
+            raise PanelBusy(reason)
         if self._last_media is None and reason != "closed":
             raise LiveError(reason)
         return reason
@@ -384,6 +396,7 @@ class PanelSession:
             "quii_messages": {hex(kind): count for kind, count in session.main.received.items()},
             "quii_desyncs": session.main.stream.desyncs,
             "fps_mode": session.fps_mode,
+            "hang_up": session.hang_up,
             "missing_segments": len(session.kcp.missing),
             "unacked": session.kcp.unacked,
             "voice_packets": session.voice_sent,
