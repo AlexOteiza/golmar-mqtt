@@ -24,6 +24,11 @@ API = "https://tdkopenapir1.qvcloud.net/openapi-tdk/"
 DATA = Path("/data")
 BASE = "golmar"
 STATUS = BASE + "/availability"
+STARTUP_RETRY = 10
+STARTUP_RETRY_MAX = 300
+BEAT_INTERVAL = 300
+PUSH_RETRY = 90
+PUSH_HEALTHY = 300
 
 
 def client_id():
@@ -42,6 +47,21 @@ def result_code(response):
     if not isinstance(payload, dict) or payload.get("error") is None:
         return "unknown"
     return "accepted" if payload["error"] in (0, "0") else "rejected"
+
+
+def cloud_session():
+    """Open the cloud HTTP session without a cookie jar.
+
+    The JUS client sends its own transport cookie. A shared jar would also send
+    the cookie of the previous login, and the server rejects reused sessions.
+    """
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ust.vendor_tls()),
+                                 cookie_jar=aiohttp.DummyCookieJar())
+
+
+def push_retry_delay(connected_for):
+    """Resume a healthy subscription at once and back off after early failures."""
+    return 1 if connected_for >= PUSH_HEALTHY else PUSH_RETRY
 
 
 class Bridge:
@@ -243,7 +263,14 @@ class Bridge:
             if self.token is None:
                 self.token = await self.oauth.login_with_hash(self.account, self.password_hash)
             elif self.token.needs_refresh(const.TOKEN_REFRESH_MARGIN):
-                self.token = await self.oauth.refresh(self.token.refresh_token)
+                try:
+                    self.token = await self.oauth.refresh(self.token.refresh_token)
+                except oauth.CloudUnavailable:
+                    raise
+                except oauth.CloudError:
+                    LOG.warning("Token refresh rejected; signing in again")
+                    self.token = None
+                    self.token = await self.oauth.login_with_hash(self.account, self.password_hash)
             return self.token.access_token
 
     async def request(self, path, body):
@@ -371,6 +398,7 @@ class Bridge:
         """Subscribe to device state using the installation ID."""
         while True:
             cloud = None
+            subscribed_at = None
             try:
                 token = await self.access()
                 account_id = oauth.jwt_claims(token)["qv-uid"]
@@ -397,6 +425,7 @@ class Bridge:
                                               {"appId": "4053", "clientId": self.cid, "subData": [field]})
                 if response.get("code") != 0:
                     raise RuntimeError("State subscription rejected")
+                subscribed_at = time.monotonic()
                 self.state("push", "subscribed")
                 LOG.info("Subscribed to device state")
                 response = await self.request("device/status", field)
@@ -407,7 +436,7 @@ class Bridge:
                         "method": "app_beat", "payload": "", "requestId": str(secrets.randbelow(65535)),
                         "timestamp": int(time.time() * 1000)}))
                     try:
-                        await asyncio.wait_for(lost.wait(), 300)
+                        await asyncio.wait_for(lost.wait(), self.beat_delay())
                     except asyncio.TimeoutError:
                         pass
             except oauth.CloudAuthError:
@@ -420,10 +449,38 @@ class Bridge:
                     cloud.disconnect()
                     await asyncio.to_thread(cloud.loop_stop)
             self.state("push", "reconnecting")
-            await asyncio.sleep(90)
+            connected_for = time.monotonic() - subscribed_at if subscribed_at is not None else 0
+            await asyncio.sleep(push_retry_delay(connected_for))
+
+    def beat_delay(self):
+        """Wait for the next beat, or less when the token is due for renewal."""
+        expires = self.token.access_expires_at
+        if expires is None:
+            return BEAT_INTERVAL
+        renewal = expires - const.TOKEN_REFRESH_MARGIN - datetime.now(expires.tzinfo)
+        return min(max(renewal.total_seconds(), 1), BEAT_INTERVAL)
+
+    async def inventory(self, stop):
+        """Read the account devices, waiting for the cloud to become reachable."""
+        delay = STARTUP_RETRY
+        while not stop.is_set():
+            try:
+                return await self.jus._async_device_fields()
+            except jus.JusUnavailable:
+                LOG.warning("G2Call+ cloud unavailable; retrying in %d s", delay)
+            try:
+                await asyncio.wait_for(stop.wait(), delay)
+            except asyncio.TimeoutError:
+                delay = min(delay * 2, STARTUP_RETRY_MAX)
+        return None
 
     async def run(self):
-        devices = await self.jus._async_device_fields()
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            self.loop.add_signal_handler(sig, stop.set)
+        devices = await self.inventory(stop)
+        if devices is None:
+            return
         if len(devices) != 1:
             raise ValueError("Expected a single monitor")
         self.setup(devices[0])
@@ -436,9 +493,6 @@ class Bridge:
         self.local.loop_start()
         await asyncio.wait_for(self.connected.wait(), 30)
         task = asyncio.create_task(self.push()) if self.config["push"] else None
-        stop = asyncio.Event()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            self.loop.add_signal_handler(sig, stop.set)
         try:
             await stop.wait()
         finally:
@@ -468,7 +522,7 @@ async def main():
                       username=config["mqtt_user"], password=config["mqtt_password"])
     else:
         broker = await supervisor_mqtt()
-    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ust.vendor_tls())) as session:
+    async with cloud_session() as session:
         await Bridge(config, session, broker).run()
 
 

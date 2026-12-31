@@ -6,7 +6,7 @@
 2. Place the four UST files from your own G2Call+ installation in this app's configuration folder (`/addon_configs/<app_slug>/` on Samba). For a local build the slug is `local_golmar_mqtt`. The [upstream extraction utility](https://github.com/Sunek0/ha-golmar-g2call/blob/main/scripts/extract_ust_assets.py) accepts the base APK and ARM64 split. Copy only `ust_ca.pem`, `ust_client.pem`, `ust_client.key` and `ust_tables.bin`. Keep these files private.
 3. Enter the G2Call+ account and password in the app options. If the Supervisor MQTT service is unavailable, enter the broker credentials in `mqtt_user` and `mqtt_password`. For Mosquitto with port 1883 published on the HA host, the default broker address is 127.0.0.1. Use a local broker with access control.
 4. Configure `channels` using the door numbers in G2Call+. Set `locks` to the corresponding channel/relay pairs. The defaults describe a test installation. Check your own layout before setting `allow_unlock` to true.
-5. Start the app. Check the log for MQTT discovery and the device state subscription.
+5. Start the app. Check the log for MQTT discovery and the device state subscription. If the G2Call+ cloud is unreachable, the app keeps retrying and the entities appear once it responds.
 
 ## Video
 
