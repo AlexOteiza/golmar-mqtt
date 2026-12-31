@@ -317,7 +317,9 @@ class Bridge:
         """Open a UST connection with its own client ID."""
         cid = client_id()
         param = await ust.fetch_param(self.session, cid)
-        return await asyncio.to_thread(ust.UstLink, cid, param)
+        link = await asyncio.to_thread(ust.UstLink, cid, param)
+        link.on_change = lambda: self.loop.call_soon_threadsafe(self.show_status)
+        return link
 
     async def _refresh_media_credentials(self):
         self.media_credentials = await self.jus.async_get_media_credentials(self.uid)
@@ -349,18 +351,22 @@ class Bridge:
             self.state(f"door{channel}", "ON" if active else "OFF")
             if active:
                 asyncio.create_task(self.snapshot(channel, self.server.keyframes[channel]))
-        status = "idle"
-        if self.server.held:
-            status = "standby"
-        elif self.server.active:
-            status = "live" if self.server._streaming else "connecting"
-        elif self.server.busy:
-            status = "busy"
-        self.state("video", status)
+        self.show_status()
         if not self.server.active and self.server.last:
             self.state("video_result", self.server.last["reason"])
             self.state("video_frames", self.server.last["frames"])
             self.state("video_mode", self.server.last.get("fps_mode") or "unknown")
+
+    def show_status(self):
+        status = "idle"
+        if self.server.held:
+            status = "standby"
+        elif self.server.active and not self.server.closing:
+            status = "live" if self.server._streaming else "connecting"
+        elif self.links is not None and self.links.used_elsewhere:
+            status = "busy"
+            self.loop.call_later(ust.IN_USE_MAX, self.show_status)
+        self.state("video", status)
 
     async def snapshot(self, channel, frame):
         process = await asyncio.create_subprocess_exec(

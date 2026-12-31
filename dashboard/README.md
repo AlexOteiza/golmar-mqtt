@@ -21,7 +21,7 @@ doors:
     snapshot: camera.portal_door3_last_image
 ```
 
-The optional `status` is the add-on's video session sensor. With it, the card says that the device is busy as soon as the monitor reports it, instead of loading until it gives up.
+The optional `status` is the add-on's video session sensor. With it, the card says that the device is busy when someone else is using the monitor, instead of loading until it gives up.
 
 The optional `stream` is the name of the door's RTSP source in go2rtc, as described in the app documentation. Playback uses it instead of the `camera` entity. Both start equally fast in tests, so it is only needed when a door has no camera entity.
 

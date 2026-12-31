@@ -1,8 +1,9 @@
 """End-to-end video session tests against a local fake monitor."""
 
 import asyncio
+import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import fake_panel
 from bridge import Bridge
@@ -93,48 +94,74 @@ class PanelSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.panel.played, [1, 1])
         self.assertEqual(len(self.panel.links), 1)
 
-    async def test_busy_monitor_is_reported_without_a_retry(self):
+    async def ended(self, channel):
+        """Request a view that the monitor does not serve."""
+        self.assertIsNone(await asyncio.wait_for((await self.server.join(channel)).get(), 5))
+        await self.wait_until(lambda: not self.server.active)
+        return self.server.last["reason"]
+
+    async def test_busy_monitor_is_not_asked_again(self):
         self.panel.hang_up = 1
-        with patch.object(live_server, "BUSY_SHOWN", 0.3):
-            self.assertIsNone(await asyncio.wait_for((await self.server.join(1)).get(), 5))
-            self.assertTrue(self.server.busy)
-            self.assertEqual(self.server.last["reason"], "Device busy")
-            self.assertEqual(self.server.last["hang_up"], 1)
-            self.assertEqual(self.panel.played, [1])
-            await self.wait_until(lambda: not self.server.busy)
+        self.assertEqual(await self.ended(1), "Device busy")
+        self.assertEqual(self.server.last["hang_up"], 1)
+        self.assertTrue(self.links.used_elsewhere)
+        self.assertEqual(await self.ended(1), "In use on another device")
+        self.assertEqual(self.panel.played, [1])
+        self.assertEqual(len(self.opened), 1)
 
-    async def test_request_after_a_busy_monitor_plays(self):
-        self.panel.hang_up = 3
-        await asyncio.wait_for((await self.server.join(1)).get(), 5)
-        self.assertTrue(self.server.busy)
-        self.panel.hang_up = None
+    async def test_monitor_in_use_is_left_alone(self):
+        link = await self.links.get()
+        link.used_elsewhere = True
+        with patch.object(live, "STATE_TIMEOUT", 0.1):
+            self.assertEqual(await self.ended(1), "In use on another device")
+        self.assertEqual(len(self.panel.links), 0)
+        link.used_elsewhere = False
         self.assertEqual(await self.first_picture(await self.server.join(1)), 1)
-        self.assertFalse(self.server.busy)
 
-    async def test_view_ended_because_the_monitor_is_needed(self):
+    async def test_monitor_that_fell_asleep_is_asked(self):
+        link = await self.links.get()
+        link.used_elsewhere = True
+
+        def register(_device_uid):
+            link.used_elsewhere, link.state_at = False, time.monotonic()
+
+        link.register = register
+        self.assertEqual(await self.first_picture(await self.server.join(1)), 1)
+
+    async def test_official_app_takes_over_the_view(self):
         await self.first_picture(await self.server.join(1))
         link = next(iter(self.panel.links.values()))
-        self.panel.end_view(link, next(iter(link["views"])), 1)
+        self.panel.end_view(link, next(iter(link["views"])), 0)
         await self.wait_until(lambda: not self.server.active)
-        self.assertTrue(self.server.busy)
-        self.assertEqual(self.server.last["reason"], "Device busy")
-
-    async def test_other_hang_up_reasons_are_not_busy(self):
-        self.panel.hang_up = 0
-        await asyncio.wait_for((await self.server.join(1)).get(), 5)
-        await self.wait_until(lambda: not self.server.active)
-        self.assertFalse(self.server.busy)
         self.assertEqual(self.server.last["reason"], "Disconnected by the monitor")
+        self.assertTrue(self.links.used_elsewhere)
+        self.assertEqual(self.panel.played, [1])
+
+    async def test_other_hang_up_reasons_are_retried(self):
+        self.panel.hang_up = 6
+        self.assertEqual(await self.ended(1), "Preview timeout")
+        self.assertFalse(self.links.used_elsewhere)
         self.assertEqual(self.panel.played, [1, 1])
 
-    async def test_video_sensor_shows_busy(self):
-        bridge = Bridge.__new__(Bridge)
-        bridge.channels, bridge.server, shown = [1, 3], self.server, {}
-        bridge.state = shown.__setitem__
+    async def test_video_sensor(self):
+        bridge, shown = Bridge.__new__(Bridge), []
+        bridge.channels, bridge.server, bridge.links = [1, 3], self.server, self.links
+        bridge.loop = asyncio.get_running_loop()
+        bridge.snapshot = AsyncMock()
+        bridge.state = lambda key, value: key == "video" and shown[-1:] != [value] and shown.append(value)
         self.server._on_change = bridge.video_changed
-        self.panel.hang_up = 1
-        await asyncio.wait_for((await self.server.join(1)).get(), 5)
-        self.assertEqual((shown["video"], shown["video_result"]), ("busy", "Device busy"))
+        with patch.object(live_server, "HOLD", 0.1):
+            feed = await self.server.join(1)
+            await self.first_picture(feed)
+            self.server.leave(feed)
+            await self.wait_until(lambda: not self.server.active)
+        self.assertEqual(shown, ["connecting", "live", "standby", "idle"])
+        self.panel.hang_up = 0
+        await self.ended(1)
+        self.assertEqual(shown[4:], ["connecting", "busy"])
+        self.opened[0].used_elsewhere = False
+        bridge.show_status()
+        self.assertEqual(shown[-1], "idle")
 
     async def test_signed_in_connection_serves_the_next_video(self):
         hold = patch.object(live_server, "HOLD", 0.1)

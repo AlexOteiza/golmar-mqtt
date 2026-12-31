@@ -45,7 +45,8 @@ HANG_UP_REASONS = {
     10: "Device locked", 11: "Video off", 15: "Privacy mode",
     16: "Interrupted by another client talking",
 }
-HANG_UP_BUSY = (1, 3)
+# The ART4W sends 0 when the official app takes over the view.
+HANG_UP_BUSY = (0, 1, 3)
 SETUP_PACKET = bytes([T_SETUP]) + bytes(8) + b"\x02" + bytes(22)
 
 # --- Tests P2P
@@ -742,7 +743,7 @@ class LiveSession:
             text = message.body[:size]
             if message.command == 2 and len(text) >= 2 and text[0] == 0:
                 self.fps_mode = FPS_MODES.get(text[1])
-            elif message.command == HANG_UP and text and not self.switching:
+            elif message.command == HANG_UP and text:
                 self.hang_up = text[0]
         if message.kind == T_SETUP:
             self._send(channel, build_play2(self._key, self._login, int(wall)), now, "0x0b")

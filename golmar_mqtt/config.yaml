@@ -1,6 +1,6 @@
 name: Golmar MQTT
 slug: golmar_mqtt
-version: "0.1.14"
+version: "0.1.15"
 description: G2Call+ with MQTT discovery and on-demand RTSP video
 url: https://github.com/AlexOteiza/golmar-mqtt
 arch: [aarch64, amd64]

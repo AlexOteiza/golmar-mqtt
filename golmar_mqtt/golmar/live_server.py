@@ -24,7 +24,6 @@ REOPEN_DELAY = 1.0
 STOP_TIMEOUT = 5.0
 REQUEST_TIMEOUT = 5.0
 RETRY_DELAY = 2.0
-BUSY_SHOWN = 30.0
 MAX_BACKLOG = 600
 
 SessionFactory = Callable[[FrameHandler, int], Awaitable[PanelSession]]
@@ -52,7 +51,6 @@ class LiveServer:
         self._task: asyncio.Task[None] | None = None
         self._session: PanelSession | None = None
         self._linger: asyncio.TimerHandle | None = None
-        self._busy: asyncio.TimerHandle | None = None
         self._muxer = TsMuxer()
         self._clock = FrameClock()
         self._group: list[Media] = []
@@ -70,9 +68,8 @@ class LiveServer:
         return self._held
 
     @property
-    def busy(self) -> bool:
-        """The monitor recently reported that it is in use."""
-        return self._busy is not None
+    def closing(self) -> bool:
+        return self._closing
 
     def showing(self, channel: int) -> bool:
         return self.active and not self._held and self._channel == channel
@@ -122,7 +119,6 @@ class LiveServer:
             client.cancel()
         await asyncio.gather(*self._clients, return_exceptions=True)
         self._cancel_linger()
-        self._clear_busy()
         self._tickets.clear()
 
     def door(self, ticket: str) -> int | None:
@@ -221,7 +217,6 @@ class LiveServer:
         self._channel = channel
         self._views += 1
         self._requested_at = time.monotonic()
-        self._clear_busy()
         self._reset_picture()
 
     def _finish_cancelled_start(self, task: asyncio.Task) -> None:
@@ -256,15 +251,6 @@ class LiveServer:
             self._linger.cancel()
             self._linger = None
 
-
-    def _clear_busy(self) -> None:
-        if self._busy is not None:
-            self._busy.cancel()
-            self._busy = None
-
-    def _busy_expired(self) -> None:
-        self._clear_busy()
-        self._on_change()
 
     def _reset_picture(self) -> None:
         self._muxer, self._clock, self._group = TsMuxer(), FrameClock(), []
@@ -344,8 +330,6 @@ class LiveServer:
         except LiveError as err:
             reason = str(err)
             _LOGGER.warning("Video session failed: %s", reason)
-            if isinstance(err, PanelBusy) and not self._closing:
-                self._busy = asyncio.get_running_loop().call_later(BUSY_SHOWN, self._busy_expired)
         except Exception as err:
             reason = type(err).__name__
             _LOGGER.warning("Video error: %s", reason)

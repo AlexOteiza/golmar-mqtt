@@ -19,6 +19,8 @@ def make_link(asleep):
     link.asleep = asleep
     link.closed_at = None
     link.device_type = "normal"
+    link.in_session, link._in_use_since, link.changes = False, None, []
+    link.on_change = lambda: link.changes.append(link.used_elsewhere)
     return link
 
 
@@ -81,6 +83,39 @@ class VideoNegotiationTest(unittest.TestCase):
         link = make_link(True)
         link.publish = lambda *_args: None
         self.assertIsNone(link.connect(lambda: {"session-flag": "first"}, 30, lambda: True))
+
+    def report(self, link, state):
+        link._on_message(None, None, message(
+            '{"header":{"command":"device-state"},"content":{"devid":"monitor","state-s":"%s"}}' % state))
+
+    def test_monitor_woken_by_someone_else_is_in_use(self):
+        link = make_link(True)
+        self.report(link, "aoffline")
+        self.assertTrue(link.used_elsewhere)
+        self.report(link, "aoffline")
+        self.report(link, "aonline")
+        self.assertFalse(link.used_elsewhere)
+        self.assertEqual(link.changes, [True, False])
+
+    def test_use_by_someone_else_is_not_assumed_forever(self):
+        link = make_link(True)
+        self.report(link, "aoffline")
+        with patch.object(ust, "IN_USE_MAX", 0):
+            self.assertFalse(link.used_elsewhere)
+
+    def test_monitor_woken_for_our_video_is_not_in_use(self):
+        link = make_link(True)
+        link.in_session = True
+        self.report(link, "aoffline")
+        self.assertFalse(link.used_elsewhere)
+        cancelled = make_link(True)
+        cancelled.closed_at = time.monotonic()
+        self.report(cancelled, "aoffline")
+        self.assertFalse(cancelled.used_elsewhere)
+        unknown = make_link(None)
+        self.report(unknown, "aoffline")
+        self.assertFalse(unknown.used_elsewhere)
+        self.assertEqual(link.changes + cancelled.changes + unknown.changes, [])
 
     def test_state_is_tracked_between_videos(self):
         link = make_link(None)

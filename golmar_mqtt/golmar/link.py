@@ -35,6 +35,10 @@ class LinkKeeper:
     def ready(self) -> bool:
         return self._link is not None and self._link.alive
 
+    @property
+    def used_elsewhere(self) -> bool:
+        return self.ready and self._link.used_elsewhere
+
     async def get(self) -> UstLink:
         """Return the open connection, or open one that outlives a cancelled viewer."""
         if self.ready:

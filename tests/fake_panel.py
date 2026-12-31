@@ -100,10 +100,11 @@ class FakePanel(asyncio.DatagramProtocol):
 
 
 class FakeLink:
-    client_id, asleep, requests = "client", True, 1
+    client_id, asleep, requests, state_at = "client", True, 1, 0.0
 
     def __init__(self, panel):
         self.panel, self.alive, self.registered = panel, True, 0
+        self.used_elsewhere = self.in_session = False
 
     def register(self, _device_uid):
         self.registered += 1
@@ -118,6 +119,9 @@ class FakeLink:
         request = make_request()
         return request, {"session-flag": request["session-flag"], "resp-session-id": 7,
                          "loc-ip": ["127.0.0.1"], "loc-udpport": self.panel.port}
+
+    def taken(self):
+        self.used_elsewhere = True
 
     def wake(self):
         pass

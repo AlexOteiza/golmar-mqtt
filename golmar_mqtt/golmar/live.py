@@ -27,6 +27,7 @@ PUNCH_TIMEOUT = 10.0
 FIRST_MEDIA_TIMEOUT = 6.0
 RESUME_TIMEOUT = 6.0
 STALL_TIMEOUT = 8.0
+STATE_TIMEOUT = 1.0
 CLOSE_TIMEOUT = 2.0
 TICK = 0.02
 STUN_SERVER = ("stun.home-assistant.io", 3478)
@@ -175,6 +176,8 @@ class PanelSession:
                 await asyncio.gather(public_address, return_exceptions=True)
             try:
                 info = await self._negotiate(self.link, public)
+            except PanelBusy:
+                raise
             except LiveError:
                 self._links.discard(self.link)
                 raise
@@ -194,7 +197,8 @@ class PanelSession:
             return await self._stream(info, min(max_duration, MAX_DURATION))
         finally:
             self._transport.close()
-            if self.link is not None:
+            if self.link is not None and self.link.in_session:
+                self.link.in_session = False
                 self.link.closed_at = time.monotonic()
 
     async def _open_link(self) -> ust.UstLink:
@@ -204,11 +208,23 @@ class PanelSession:
         except LinkError as err:
             raise LiveError(str(err)) from err
 
+    async def _check_free(self, link: ust.UstLink, asked_at: float | None) -> None:
+        """Leave the monitor alone while someone else uses it.
+
+        A request would interrupt them, and the monitor sends no video anyway.
+        """
+        while (link.used_elsewhere and asked_at is not None and link.state_at < asked_at
+               and time.monotonic() < asked_at + STATE_TIMEOUT):
+            await asyncio.sleep(0.05)
+        if link.used_elsewhere:
+            raise PanelBusy("In use on another device")
+
     async def _negotiate(self, link: ust.UstLink, public: Address) -> quii.P2pInfo | None:
         asked_at = None
         if self._warm:
             asked_at = time.monotonic()
             link.register(self._device_uid)
+            await self._check_free(link, asked_at)
         await asyncio.to_thread(link.wait_for_state, 0.5, self._stop.is_set)
         if self._stop.is_set():
             return None
@@ -224,6 +240,7 @@ class PanelSession:
         if self._stop.is_set():
             return None
         await asyncio.sleep(0.2)
+        await self._check_free(link, asked_at)
 
         def make_request() -> dict[str, Any]:
             counter = random.randrange(1, 1000)
@@ -236,6 +253,7 @@ class PanelSession:
             }
 
         self.asleep = link.asleep
+        link.in_session = True
         connected = await asyncio.to_thread(
             link.connect, make_request, CONNECT_TIMEOUT, self._stop.is_set, asked_at=asked_at
         )
@@ -337,6 +355,7 @@ class PanelSession:
             self._pump(now)
             await asyncio.sleep(TICK)
         if session.hang_up in quii.HANG_UP_BUSY:
+            self.link.taken()
             raise PanelBusy(reason)
         if self._last_media is None and reason != "closed":
             raise LiveError(reason)

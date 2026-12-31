@@ -23,6 +23,9 @@ FIRST_ANSWER_TIMEOUT = 2.5
 AWAKE_TIMEOUT = 35.0
 AWAKE_GRACE = 12.0
 SETTLE = 3.0
+# The official app ends a view after 90 s, so a longer use is not assumed.
+IN_USE_MAX = 120.0
+OWN_WAKE = 30.0
 MAX_INBOX = 100
 
 
@@ -147,6 +150,10 @@ class UstLink:
         self.device_uid = ""
         self.asleep: bool | None = None
         self._asleep_since = 0.0
+        self._in_use_since: float | None = None
+        self.in_session = False
+        self.state_at = 0.0
+        self.on_change: Callable[[], None] = lambda: None
         self.device_type = "normal"
         self._own_topic = f"{UST_TOPIC}/{client_id}"
         user, password = _derive_credentials(client_id, param)
@@ -325,6 +332,13 @@ class UstLink:
             types = dict(zip(content.get("devices") or (), content.get("types") or ()))
             self.device_type = types.get(self.device_uid) or self.device_type
         if asleep is not None:
+            now = self.state_at = time.monotonic()
+            was_in_use = self.used_elsewhere
+            if asleep:
+                self._in_use_since = None
+            elif self.asleep and not self.in_session and (
+                    self.closed_at is None or now - self.closed_at > OWN_WAKE):
+                self._in_use_since = now
             if asleep and self.asleep is False:
                 self._asleep_since = time.monotonic()
                 if self.closed_at is not None:
@@ -332,8 +346,20 @@ class UstLink:
                                  self._asleep_since - self.closed_at)
                     self.closed_at = None
             elif not asleep and self.asleep:
-                _LOGGER.info("Monitor awake")
+                _LOGGER.info("Monitor awake%s", " for another user" if self.used_elsewhere else "")
             self.asleep = asleep
+            if self.used_elsewhere != was_in_use:
+                self.on_change()
+
+    @property
+    def used_elsewhere(self) -> bool:
+        """Someone else woke the monitor or took it from this app."""
+        return (self._in_use_since is not None
+                and time.monotonic() - self._in_use_since < IN_USE_MAX)
+
+    def taken(self) -> None:
+        """Note that the monitor ended a session because someone else needs it."""
+        self._in_use_since = time.monotonic()
 
     def wake(self) -> None:
         """Let a waiting request notice that it was stopped."""
