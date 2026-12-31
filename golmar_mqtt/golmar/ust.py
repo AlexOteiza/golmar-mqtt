@@ -21,6 +21,7 @@ BROKER = ("mqttsr1.qvcloud.net", 1886)
 ANSWER_TIMEOUT = 5.0
 FIRST_ANSWER_TIMEOUT = 2.5
 AWAKE_TIMEOUT = 35.0
+AWAKE_GRACE = 12.0
 SETTLE = 1.5
 MAX_INBOX = 100
 
@@ -142,6 +143,7 @@ class UstLink:
         self.alive = True
         self.heard_at = 0.0
         self.requests = 0
+        self.closed_at: float | None = None
         self.device_uid = ""
         self.asleep: bool | None = None
         self._asleep_since = 0.0
@@ -242,6 +244,12 @@ class UstLink:
 
         while self._next(0) is not None:
             pass
+        # A request that an awake monitor ignores keeps it awake for about 20 s.
+        # It answers reliably once asleep, so give it a moment to get there.
+        grace = min(deadline, time.monotonic() + AWAKE_GRACE)
+        while waiting() and self.asleep is False and (left := grace - time.monotonic()) > 0:
+            self._next(left)
+        self._settle(waiting)
         while waiting() and time.monotonic() < deadline:
             request = make_request() | {
                 "devType": self.device_type,
@@ -278,6 +286,13 @@ class UstLink:
                     return answer
         return None
 
+    def _settle(self, waiting: Callable[[], bool]) -> None:
+        """Pause briefly after the monitor falls asleep, before the first request."""
+        while waiting() and self.asleep:
+            if (left := self._asleep_since + SETTLE - time.monotonic()) <= 0:
+                break
+            self._next(left)
+
     def _read_answer(
         self, timeout: float, requests: dict[str, dict[str, Any]], current: dict[str, Any],
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
@@ -312,6 +327,10 @@ class UstLink:
         if asleep is not None:
             if asleep and self.asleep is False:
                 self._asleep_since = time.monotonic()
+                if self.closed_at is not None:
+                    _LOGGER.info("Monitor asleep %.1fs after the last video session",
+                                 self._asleep_since - self.closed_at)
+                    self.closed_at = None
             self.asleep = asleep
 
     def wake(self) -> None:

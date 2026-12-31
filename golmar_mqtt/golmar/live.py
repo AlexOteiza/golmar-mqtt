@@ -189,6 +189,8 @@ class PanelSession:
             return await self._stream(info, min(max_duration, MAX_DURATION))
         finally:
             self._transport.close()
+            if self.link is not None:
+                self.link.closed_at = time.monotonic()
 
     async def _open_link(self) -> ust.UstLink:
         self._warm = self._links.ready

@@ -82,7 +82,20 @@ class PanelSessionTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.server.held)
         self.assertEqual(self.server.last["reason"], "closed")
 
+    async def test_reopening_soon_reuses_the_panel_connection(self):
+        feed = await self.server.join(1)
+        await self.first_picture(feed)
+        self.server.leave(feed)
+        await self.wait_until(lambda: self.panel.stopped == 1)
+        self.assertTrue(self.server.held)
+        self.assertEqual(await self.first_picture(await self.server.join(1)), 1)
+        self.assertEqual(self.panel.played, [1, 1])
+        self.assertEqual(len(self.panel.links), 1)
+
     async def test_signed_in_connection_serves_the_next_video(self):
+        hold = patch.object(live_server, "HOLD", 0.1)
+        hold.start()
+        self.addCleanup(hold.stop)
         feed = await self.server.join(1)
         await self.first_picture(feed)
         self.server.leave(feed)

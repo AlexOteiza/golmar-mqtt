@@ -17,6 +17,7 @@ def make_link(asleep):
     link.heard_at = 0.0
     link.device_uid = "monitor"
     link.asleep = asleep
+    link.closed_at = None
     link.device_type = "normal"
     return link
 
@@ -36,10 +37,36 @@ class VideoNegotiationTest(unittest.TestCase):
                 link._inbox.put({"header": {"command": "p2pconnect"}, "content": response})
 
         link.publish = publish
-        with patch.object(ust, "ANSWER_TIMEOUT", 0):
+        with patch.object(ust, "ANSWER_TIMEOUT", 0), patch.object(ust, "AWAKE_GRACE", 0):
             result = link.connect(lambda: next(requests), 1)
         self.assertEqual(result[0]["session-flag"], "first")
         self.assertEqual(result[1], response)
+
+    def test_awake_monitor_is_asked_once_asleep(self):
+        link = make_link(False)
+        asked = []
+
+        def publish(_command, request):
+            asked.append(request["devSubState"])
+            link._inbox.put({"header": {"command": "p2pconnect"},
+                             "content": {"session-flag": request["session-flag"]}})
+
+        link.publish = publish
+        state = '{"header":{"command":"device-state"},"content":{"devid":"monitor","state-s":"aonline"}}'
+        timer = threading.Timer(0.1, link._on_message, (None, None, message(state)))
+        timer.start()
+        self.addCleanup(timer.join)
+        with patch.object(ust, "SETTLE", 0.05):
+            self.assertIsNotNone(link.connect(lambda: {"session-flag": "first"}, 5))
+        self.assertEqual(asked, ["sleep"])
+
+    def test_monitor_that_stays_awake_is_still_asked(self):
+        link = make_link(False)
+        link.publish = lambda _command, request: link._inbox.put(
+            {"header": {"command": "p2pconnect"}, "content": {}})
+        with patch.object(ust, "AWAKE_GRACE", 0.05):
+            result = link.connect(lambda: {"session-flag": "first"}, 5)
+        self.assertEqual(result[0]["devSubState"], "awakened")
 
     def test_silent_reused_connection_gives_up_early(self):
         link = make_link(True)

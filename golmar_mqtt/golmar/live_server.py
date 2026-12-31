@@ -79,6 +79,10 @@ class LiveServer:
         if not self.active or self._held or self._channel == channel:
             return
         self._cancel_linger()
+        self._release_session()
+
+    def _release_session(self) -> None:
+        """Hold a connection that was showing video and stop any other session."""
         if self._streaming and self._session is not None and not self._closing:
             self._hold_session()
         else:
@@ -232,7 +236,7 @@ class LiveServer:
         self._viewers.discard(feed)
         if not self._viewers and self.active and self._linger is None:
             loop = asyncio.get_running_loop()
-            self._linger = loop.call_later(LINGER, self._stop_session)
+            self._linger = loop.call_later(LINGER, self._release_session)
 
     def say(self, channel: int, samples: bytes) -> None:
         if self._session is not None and self.streaming(channel):
