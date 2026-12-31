@@ -49,7 +49,7 @@ test("switching shows the selected snapshot and waits for a tap", async () => {
   const card = new Card();
   card.setConfig({ selector: "select.portal", doors: {
     Door1: { camera: "camera.one", snapshot: "camera.image1" },
-    Door3: { camera: "camera.three", snapshot: "camera.image3" }
+    Door3: { camera: "camera.three", stream: "golmar_door3", snapshot: "camera.image3" }
   }});
   const selectDoor = door => {
     card.hass = { states: {
@@ -83,7 +83,8 @@ test("switching shows the selected snapshot and waits for a tap", async () => {
   assert.equal(card._loading.hidden, true);
   card._poster.dispatchEvent(new Event("click"));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(players[1].config.entity, "camera.three");
+  assert.equal(players[1].config.url, "golmar_door3");
+  assert.equal(players[1].config.entity, undefined);
   assert.equal(card._loading.hidden, false);
   players[0].video.dispatchEvent(new Event("playing"));
   assert.equal(card._loading.hidden, false);

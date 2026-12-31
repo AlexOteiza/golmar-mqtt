@@ -163,7 +163,7 @@ class GolmarPortalCard extends HTMLElement {
       if (generation !== this._generation || !this.isConnected) return;
       const player = document.createElement("webrtc-camera");
       player.setConfig({
-        entity: entry.camera, mode: "webrtc,mse,hls", muted: true, intersection: 0
+        ...(entry.stream ? { url: entry.stream } : { entity: entry.camera }), mode: "webrtc,mse,hls", muted: true, intersection: 0
       });
       player.hass = this._hass;
       this._player = player;

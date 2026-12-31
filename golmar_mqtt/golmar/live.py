@@ -1,4 +1,4 @@
-"""P2P video negotiation and UDP transport. One UST connection per viewing session."""
+"""P2P video negotiation and UDP transport over a shared UST connection."""
 
 from __future__ import annotations
 
@@ -9,12 +9,13 @@ import random
 import socket
 import struct
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from . import quii, ust
+from .link import LinkError, LinkKeeper
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -23,11 +24,12 @@ PANEL_PORT = 50000
 CONNECT_TIMEOUT = 60.0
 PUNCH_TIMEOUT = 10.0
 FIRST_MEDIA_TIMEOUT = 15.0
+RESUME_TIMEOUT = 6.0
 STALL_TIMEOUT = 8.0
 CLOSE_TIMEOUT = 2.0
 TICK = 0.02
 STUN_SERVER = ("stun.home-assistant.io", 3478)
-STUN_TIMEOUT = 2.0
+STUN_TIMEOUT = 1.0
 STUN_COOKIE = 0x2112A442
 DEFAULT_ROUTE_PROBE = "192.0.2.1"
 KCP_PARAM = {
@@ -90,21 +92,19 @@ class PanelSession:
     def __init__(
         self,
         *,
-        client_id: str,
+        links: LinkKeeper,
         device_uid: str,
         panel_host: str,
         credentials: MediaCredentials,
-        fetch_param: Callable[[], Awaitable[str]],
         on_frame: FrameHandler,
         channel: int = quii.CHANNEL_MAIN_DOOR,
         local_port: int = 0,
         trace: Trace | None = None,
     ) -> None:
-        self._client_id = client_id
+        self._links = links
         self._device_uid = device_uid
         self._panel_host = panel_host
         self._credentials = credentials
-        self._fetch_param = fetch_param
         self._on_frame = on_frame
         self._channel = channel
         self._local_port = local_port
@@ -115,16 +115,32 @@ class PanelSession:
         self._stun: tuple[bytes, asyncio.Future[Address]] | None = None
         self._last_media: float | None = None
         self._view_at = 0.0
+        self._created_at = time.monotonic()
+        self._held = False
+        self._resumed = False
+        self.steps: dict[str, float] = {}
         self.link: ust.UstLink | None = None
+        self._warm = False
+        self.asleep: bool | None = None
         self.quii: quii.LiveSession | None = None
         self.started_at: float | None = None
+
+    def hold(self) -> None:
+        """Stop the video and keep the panel connection for another view."""
+        self._held = True
+        self.quii.hold()
 
     def switch(self, channel: int) -> None:
         self._channel = channel
         self._last_media = None
-        self._view_at = time.monotonic()
-        if self.quii is not None:
-            self.quii.switch(channel)
+        self._view_at = self._created_at = time.monotonic()
+        self._held, self._resumed = False, True
+        self.steps = {}
+        self.quii.switch(channel)
+
+    def _mark(self, step: str) -> None:
+        """Record the seconds from the request to a startup step."""
+        self.steps.setdefault(step, round(time.monotonic() - self._created_at, 1))
 
     def say(self, samples: bytes) -> None:
         if self.quii is not None:
@@ -133,11 +149,10 @@ class PanelSession:
     def stop(self) -> None:
         self._stop.set()
         if self.link is not None:
-            self.link.abort()
+            self.link.wake()
 
     async def run(self, max_duration: float = MAX_DURATION) -> str:
-        loop = asyncio.get_running_loop()
-        self._transport, _ = await loop.create_datagram_endpoint(
+        self._transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
             lambda: _Endpoint(self._receive), local_addr=("0.0.0.0", self._local_port)
         )
         try:
@@ -147,48 +162,47 @@ class PanelSession:
             public_address = asyncio.create_task(self._public_address())
             try:
                 self.link = await self._open_link()
+                self._mark("link")
                 public = await public_address or ("", 0)
             finally:
                 if not public_address.done():
                     public_address.cancel()
                 await asyncio.gather(public_address, return_exceptions=True)
-            info = await self._negotiate(self.link, public)
+            try:
+                info = await self._negotiate(self.link, public)
+            except LiveError:
+                self._links.discard(self.link)
+                raise
             if info is None:
                 return "cancelled"
             self.quii = quii.LiveSession(
                 info,
                 key=self._credentials.key,
                 dynamic_password=self._credentials.dynamic_password,
-                client_id=self._client_id,
+                client_id=self.link.client_id,
                 channel=self._channel,
             )
             await self._punch(info)
+            self._mark("panel")
             if self._stop.is_set():
                 return "cancelled"
             return await self._stream(info, min(max_duration, MAX_DURATION))
         finally:
             self._transport.close()
-            if self.link is not None:
-                await asyncio.shield(loop.run_in_executor(None, self.link.close))
-
 
     async def _open_link(self) -> ust.UstLink:
-        param = await self._fetch_param()
-        future = asyncio.get_running_loop().run_in_executor(
-            None, ust.UstLink, self._client_id, param
-        )
+        self._warm = self._links.ready
         try:
-            return await asyncio.shield(future)
-        except asyncio.CancelledError:
-            future.add_done_callback(_close_orphan)
-            raise
-        except OSError as err:
-            raise LiveError(f"Cannot connect to UST: {err}") from err
+            return await self._links.get()
+        except LinkError as err:
+            raise LiveError(str(err)) from err
 
     async def _negotiate(self, link: ust.UstLink, public: Address) -> quii.P2pInfo | None:
-        link.publish("register", full=True, own=True)
-        link.publish("sub-device-state", {"devid": [self._device_uid]}, full=True)
-        await asyncio.to_thread(link.wait_for_state, self._device_uid, 0.5)
+        asked_at = None
+        if self._warm:
+            asked_at = time.monotonic()
+            link.register(self._device_uid)
+        await asyncio.to_thread(link.wait_for_state, 0.5, self._stop.is_set)
         if self._stop.is_set():
             return None
         link.publish(
@@ -199,7 +213,7 @@ class PanelSession:
             },
             full=True,
         )
-        await asyncio.to_thread(link.wait_for_state, self._device_uid, 0.8)
+        await asyncio.to_thread(link.wait_for_state, 0.8, self._stop.is_set)
         if self._stop.is_set():
             return None
         await asyncio.sleep(0.2)
@@ -214,13 +228,15 @@ class PanelSession:
                 "force-trans": 0, "kcpParam": KCP_PARAM, "devTrans": {"monChn": -1},
             }
 
-        connected = await asyncio.get_running_loop().run_in_executor(
-            None, link.connect, self._device_uid, make_request, CONNECT_TIMEOUT
+        self.asleep = link.asleep
+        connected = await asyncio.to_thread(
+            link.connect, make_request, CONNECT_TIMEOUT, self._stop.is_set, asked_at=asked_at
         )
         if self._stop.is_set():
             return None
         if connected is None:
             raise LiveError("No response to video request")
+        self._mark("answer")
         request, answer = connected
         host = (answer.get("loc-ip") or [None])[0]
         if not host:
@@ -263,7 +279,7 @@ class PanelSession:
                 self._send(info.utd, self.quii.connectivity_test(quii.TEST_UTD))
             rounds += 1
             await asyncio.sleep(0.2)
-            if rounds >= 5 and self.quii.kcp.stats["test_replies"]:
+            if rounds >= 2 and self.quii.kcp.stats["test_replies"]:
                 return
             if time.monotonic() > deadline:
                 raise LiveError("Panel unreachable on LAN")
@@ -286,8 +302,13 @@ class PanelSession:
                 reason = "Panel closed the connection"
             elif self._stop.is_set():
                 reason = "closed"
+            elif self._held:
+                await asyncio.sleep(TICK)
+                continue
             elif viewed >= max_duration:
                 reason = "time limit"
+            elif self._last_media is None and self._resumed and viewed > RESUME_TIMEOUT:
+                reason = "Held connection lost"
             elif self._last_media is None and viewed > FIRST_MEDIA_TIMEOUT:
                 reason = "No video from panel"
             elif self._last_media is not None and now - self._last_media > STALL_TIMEOUT:
@@ -321,6 +342,7 @@ class PanelSession:
         for frame in self.quii.frames:
             if frame.is_video:
                 self._last_media = now
+                self._mark("video")
             self._on_frame(frame, now)
         self.quii.frames.clear()
         self._flush(now)
@@ -338,6 +360,16 @@ class PanelSession:
             self._trace(self._local, address, datagram)
         if self._transport is not None and not self._transport.is_closing():
             self._transport.sendto(datagram, address)
+
+    @property
+    def startup(self) -> dict[str, Any]:
+        """Describe how the current view started, for the log."""
+        if self._resumed:
+            return {"reused": True, **self.steps}
+        return {
+            "warm": self._warm, "asleep": self.asleep,
+            "requests": self.link.requests if self.link else 0, **self.steps,
+        }
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -358,8 +390,3 @@ class PanelSession:
 
 def _endpoint(host: str | None, port: object) -> Address | None:
     return (host, int(port)) if host and port else None
-
-
-def _close_orphan(future: asyncio.Future[ust.UstLink]) -> None:
-    if not future.cancelled() and future.exception() is None:
-        asyncio.get_running_loop().run_in_executor(None, future.result().close)

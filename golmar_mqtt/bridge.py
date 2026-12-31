@@ -17,6 +17,7 @@ import aiohttp
 import paho.mqtt.client as mqtt
 
 from golmar import jus, live, oauth, ust, const
+from golmar.link import LinkKeeper
 from golmar.live_server import LiveServer
 
 LOG = logging.getLogger("golmar")
@@ -100,6 +101,7 @@ class Bridge:
         self.action_task = None
         self.ready = False
         self.connected = asyncio.Event()
+        self.links = None
         self.server = LiveServer(self.open_video, self.video_changed)
         self.camera_options = [f"Door{channel}" for channel in self.channels]
         self.local = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="golmar-mqtt",
@@ -308,14 +310,14 @@ class Bridge:
               and (self.media_refresh_task is None or self.media_refresh_task.done())):
             self.media_refresh_task = asyncio.create_task(self._refresh_media_in_background())
         credentials = self.media_credentials
+        return live.PanelSession(links=self.links, device_uid=self.uid, panel_host="",
+                                 credentials=credentials, on_frame=handler, channel=channel)
+
+    async def open_link(self):
+        """Open a UST connection with its own client ID."""
         cid = client_id()
-
-        async def fetch():
-            return await ust.fetch_param(self.session, cid)
-
-        return live.PanelSession(client_id=cid, device_uid=self.uid, panel_host="",
-                                 credentials=credentials, fetch_param=fetch, on_frame=handler,
-                                 channel=channel)
+        param = await ust.fetch_param(self.session, cid)
+        return await asyncio.to_thread(ust.UstLink, cid, param)
 
     async def _refresh_media_credentials(self):
         self.media_credentials = await self.jus.async_get_media_credentials(self.uid)
@@ -330,9 +332,14 @@ class Bridge:
             LOG.warning("Video credential refresh failed; retaining valid cache: %s", type(err).__name__)
 
     def _media_cache_valid(self, now):
-        """Use cached credentials only within their known or bounded lifetime."""
+        """Use cached credentials only within their known or bounded lifetime.
+
+        An expiry that had already passed when the credentials were issued says
+        nothing about them, so the bounded lifetime applies.
+        """
         expires = self.media_credentials.expires
-        if expires is not None:
+        issued = timedelta(seconds=now - self.media_credentials_at)
+        if expires is not None and expires > datetime.now(expires.tzinfo) - issued:
             return datetime.now(expires.tzinfo) + timedelta(seconds=30) < expires
         return now - self.media_credentials_at < 1200
 
@@ -343,7 +350,9 @@ class Bridge:
             if active:
                 asyncio.create_task(self.snapshot(channel, self.server.keyframes[channel]))
         status = "idle"
-        if self.server.active:
+        if self.server.held:
+            status = "standby"
+        elif self.server.active:
             status = "live" if self.server._streaming else "connecting"
         self.state("video", status)
         if not self.server.active and self.server.last:
@@ -489,6 +498,12 @@ class Bridge:
             self.media_credentials_at = time.monotonic()
         except jus.JusError:
             LOG.warning("Video credentials missing from device inventory")
+        else:
+            expires = self.media_credentials.expires
+            LOG.info("Video credentials expire in %s", "an unknown time" if expires is None else
+                     f"{(expires - datetime.now(expires.tzinfo)).total_seconds() / 3600:.1f} h")
+        self.links = LinkKeeper(self.open_link, self.uid)
+        link_task = asyncio.create_task(self.links.run())
         await self.server.listen(self.channels)
         self.local.loop_start()
         await asyncio.wait_for(self.connected.wait(), 30)
@@ -503,6 +518,9 @@ class Bridge:
                 self.media_refresh_task.cancel()
                 await asyncio.gather(self.media_refresh_task, return_exceptions=True)
             await self.server.stop()
+            link_task.cancel()
+            await asyncio.gather(link_task, return_exceptions=True)
+            await self.links.close()
             self.publish(STATUS, "offline", True)
             self.local.disconnect()
             await asyncio.to_thread(self.local.loop_stop)

@@ -516,6 +516,7 @@ class LiveSession:
         self._login = login_text(dynamic_password, client_id)
         self._channel = self._wanted = channel
         self._reopen_at: float | None = None
+        self._held = False
         self._rng = rng or random.Random()
         self._counter = 0
         self._next_heartbeat: float | None = None
@@ -549,12 +550,17 @@ class LiveSession:
         for message in self.kcp.receive(datagram):
             self._on_rb(message, now, wall)
 
+    def hold(self) -> None:
+        """Close the current view and keep the transport open for the next one."""
+        self._held = True
+
     def switch(self, channel: int) -> None:
+        self._held = False
         self._wanted = channel
 
     @property
     def switching(self) -> bool:
-        return self._reopen_at is not None or self._channel != self._wanted
+        return self._held or self._reopen_at is not None or self._channel != self._wanted
 
     @property
     def can_talk(self) -> bool:
@@ -589,7 +595,7 @@ class LiveSession:
             self._out.append((self.info.public, self.connectivity_test(TEST_PUBLIC)))
 
     def close(self, now: float, wall: float) -> None:
-        self._wanted, self._reopen_at = self._channel, None
+        self._wanted, self._reopen_at, self._held = self._channel, None, False
         self._hang_up(now, wall)
 
     def _hang_up(self, now: float, wall: float) -> None:
@@ -640,11 +646,13 @@ class LiveSession:
 
     def _tick_switch(self, now: float, wall: float) -> None:
         if self._reopen_at is None:
-            if self._channel == self._wanted or None in (self.main.dest, self.setup.dest):
+            if not self._held and self._channel == self._wanted:
+                return
+            if None in (self.main.dest, self.setup.dest):
                 return
             self._hang_up(now, wall)
             self._reopen_at = now + SWITCH_PAUSE
-        elif now >= self._reopen_at:
+        elif now >= self._reopen_at and not self._held:
             self._reopen_at = None
             self._channel = self._wanted
             self.main = _Channel("main", self.main.src + 2, QuiiStream(self._key))

@@ -10,6 +10,7 @@ from golmar.live_server import LiveServer
 
 class FakeSession:
     summary = {}
+    startup = {}
 
     def __init__(self):
         self.stopped = asyncio.Event()
@@ -17,6 +18,9 @@ class FakeSession:
     async def run(self):
         await self.stopped.wait()
         return "closed"
+
+    def hold(self):
+        pass
 
     def stop(self):
         self.stopped.set()

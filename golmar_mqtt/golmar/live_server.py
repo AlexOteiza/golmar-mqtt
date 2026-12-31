@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from . import quii
-from .jus import JusUnavailable
+from .jus import JusAuthError, JusError
 from .live import FrameHandler, LiveError, PanelSession
 from .mpegts import FrameClock, TsMuxer
 from .rtsp import Feed, Media, RtspConnection
@@ -19,6 +19,8 @@ from .rtsp import Feed, Media, RtspConnection
 _LOGGER = logging.getLogger(__name__)
 
 LINGER = 5.0
+HOLD = 20.0
+REOPEN_DELAY = 1.0
 STOP_TIMEOUT = 5.0
 REQUEST_TIMEOUT = 5.0
 RETRY_DELAY = 2.0
@@ -40,6 +42,9 @@ class LiveServer:
         self._channel = 0
         self._selected: int | None = None
         self._closing = False
+        self._held = False
+        self._views = 0
+        self._requested_at = 0.0
         self._viewers: set[Feed] = set()
         self._talkers: set[Feed] = set()
         self._clients: set[asyncio.Task[Any]] = set()
@@ -57,18 +62,36 @@ class LiveServer:
     def active(self) -> bool:
         return self._task is not None and not self._task.done()
 
+    @property
+    def held(self) -> bool:
+        """The panel connection is waiting for another view, without video."""
+        return self._held
+
     def showing(self, channel: int) -> bool:
-        return self.active and self._channel == channel
+        return self.active and not self._held and self._channel == channel
 
     def streaming(self, channel: int) -> bool:
         return self._streaming and self._channel == channel
 
     def select_channel(self, channel: int) -> None:
-        """Stop the previous session when the user selects another channel."""
+        """Stop the current video when the user selects another channel."""
         self._selected = channel
-        if self.active and self._channel != channel:
-            self._cancel_linger()
+        if not self.active or self._held or self._channel == channel:
+            return
+        self._cancel_linger()
+        if self._streaming and self._session is not None and not self._closing:
+            self._hold_session()
+        else:
             self._stop_session()
+
+    def _hold_session(self) -> None:
+        """Keep the panel connection briefly so the next view starts sooner."""
+        self._held = True
+        self._streaming = False
+        self._dismiss_viewers()
+        self._session.hold()
+        self._linger = asyncio.get_running_loop().call_later(HOLD, self._stop_session)
+        self._on_change()
 
     async def listen(self, channels):
         self._tickets = {channel: f"door{channel}" for channel in channels}
@@ -156,10 +179,10 @@ class LiveServer:
             if self._closing and self._task is not None:
                 await asyncio.wait({self._task})
                 continue
-            if self.active and channel != self._channel:
+            if self.active and not self._held and channel != self._channel:
                 return None
             delay = self._blocked_until - time.monotonic()
-            if not self.active and 0 < delay <= 3.1 and self._selected == channel:
+            if not self.active and 0 < delay <= RETRY_DELAY + 0.1 and self._selected == channel:
                 await asyncio.sleep(delay)
                 continue
             break
@@ -167,10 +190,14 @@ class LiveServer:
         if not self.active:
             if time.monotonic() < self._blocked_until:
                 return None
-            self._channel = channel
-            self._reset_picture()
+            self._begin_view(channel)
             self._task = asyncio.create_task(self._run(), name="golmar_live")
             self._task.add_done_callback(self._finish_cancelled_start)
+            self._on_change()
+        elif self._held:
+            self._held = False
+            self._begin_view(channel)
+            self._session.switch(channel)
             self._on_change()
         feed: Feed = asyncio.Queue()
         for media in self._group:
@@ -178,11 +205,17 @@ class LiveServer:
         self._viewers.add(feed)
         return feed
 
+    def _begin_view(self, channel: int) -> None:
+        self._channel = channel
+        self._views += 1
+        self._requested_at = time.monotonic()
+        self._reset_picture()
+
     def _finish_cancelled_start(self, task: asyncio.Task) -> None:
         """Clean up if a session was cancelled before its coroutine started."""
         if self._task is task and task.done():
             self._task = None
-            self._closing = False
+            self._closing = self._held = False
             self._reset_picture()
             self._dismiss_viewers()
             self._on_change()
@@ -225,16 +258,17 @@ class LiveServer:
 
     def _stop_session(self) -> None:
         self._cancel_linger()
-        was_streaming = self._streaming
+        connected = self._streaming or self._held
+        self._held = False
         if self.active:
             self._closing = True
-            self._blocked_until = time.monotonic() + 3
+            self._blocked_until = time.monotonic() + REOPEN_DELAY
             self._streaming = False
             self._dismiss_viewers()
             self._on_change()
         if self._session is not None:
             self._session.stop()
-            if self.active and not was_streaming:
+            if self.active and not connected:
                 self._task.cancel()
         elif self.active:
             self._task.cancel()
@@ -246,15 +280,15 @@ class LiveServer:
 
         def on_frame(frame: quii.Frame, now: float) -> None:
             nonlocal frames, sounds
-            if self._closing:
+            if self._closing or self._held:
                 return
             if frame.is_video:
                 frames += 1
                 was_streaming = self._streaming
                 self._show(frame, now)
                 if not was_streaming and self._streaming:
-                    _LOGGER.info("Door%d first video after %.1fs", self._channel,
-                                 time.monotonic() - started)
+                    _LOGGER.info("Door%d first video after %.1fs %s", self._channel,
+                                 time.monotonic() - self._requested_at, self._session.startup)
             elif frame.is_audio:
                 sounds += 1
                 if self._group:
@@ -262,21 +296,25 @@ class LiveServer:
                     self._broadcast(Media(frame.payload, pts, is_audio=True))
 
         try:
-            channel = self._channel
-            for attempt in range(2):
+            failures = 0
+            while True:
+                views = self._views
                 try:
-                    self._session = await self._open_session(on_frame, channel)
+                    self._session = await self._open_session(on_frame, self._channel)
                     if self._closing:
                         return
                     reason = await self._session.run()
                     break
-                except (LiveError, JusUnavailable) as err:
-                    if frames or self._closing or attempt == 1:
+                except (LiveError, JusError) as err:
+                    reused = self._views != views
+                    failures = 1 if reused else failures + 1
+                    if (self._closing or self._held or failures == 2
+                            or isinstance(err, JusAuthError)):
                         raise
                     self._session = None
-                    _LOGGER.warning("Door%d startup failed (%s); retrying", channel,
-                                    type(err).__name__)
-                    await asyncio.sleep(RETRY_DELAY)
+                    _LOGGER.warning("Door%d startup failed (%s); retrying", self._channel,
+                                    str(err) if isinstance(err, LiveError) else type(err).__name__)
+                    await asyncio.sleep(0 if reused else RETRY_DELAY)
                     if self._closing:
                         return
         except LiveError as err:
@@ -295,7 +333,7 @@ class LiveServer:
             if not self._closing and reason not in ("closed", "time limit", "cancelled"):
                 self._blocked_until = time.monotonic() + RETRY_DELAY
             self._session = None
-            self._closing = False
+            self._closing = self._held = False
             self._task = None
             self._reset_picture()
             self._dismiss_viewers()

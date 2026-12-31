@@ -18,6 +18,7 @@ class VideoCredentialsTest(unittest.IsolatedAsyncioTestCase):
         bridge.media_retry_at = 0
         bridge.media_refresh_task = None
         bridge.uid = "test"
+        bridge.links = None
         bridge.jus = AsyncMock()
         bridge.jus.async_get_media_credentials.side_effect = jus.JusUnavailable()
         return bridge
@@ -49,6 +50,16 @@ class VideoCredentialsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_cache_is_not_used(self):
         bridge = self.make_bridge(datetime.now(timezone.utc) - timedelta(seconds=1))
+        with self.assertRaises(jus.JusUnavailable):
+            await bridge.open_video(None, 1)
+
+    async def test_expiry_before_issue_uses_the_bounded_lifetime(self):
+        bridge = self.make_bridge(datetime.now(timezone.utc) - timedelta(hours=2))
+        bridge.media_credentials_at = time.monotonic() - 60
+        with patch.object(live, "PanelSession"):
+            await bridge.open_video(None, 1)
+        bridge.jus.async_get_media_credentials.assert_not_awaited()
+        bridge.media_credentials_at = time.monotonic() - 1201
         with self.assertRaises(jus.JusUnavailable):
             await bridge.open_video(None, 1)
 

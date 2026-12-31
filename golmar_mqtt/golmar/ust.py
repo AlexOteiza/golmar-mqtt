@@ -6,6 +6,7 @@ import json
 import logging
 import queue
 import ssl
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,7 @@ ANSWER_TIMEOUT = 5.0
 FIRST_ANSWER_TIMEOUT = 2.5
 AWAKE_TIMEOUT = 35.0
 SETTLE = 1.5
+MAX_INBOX = 100
 
 
 # --------------------------------------------------------------- cripto
@@ -124,14 +126,23 @@ def ust_message(command: str, client_id: str, content: dict | None, *, full: boo
     return json.dumps(message, separators=(",", ":"))
 
 
+def _never() -> bool:
+    return False
+
+
 class UstLink:
+    """One MQTT connection to the UST service. It can serve several video sessions."""
 
     def __init__(self, client_id: str, param: str) -> None:
         import paho.mqtt.client as mqtt
 
         self.client_id = client_id
         self._inbox: queue.Queue[dict[str, Any]] = queue.Queue()
-        self._closing = False
+        self._lock = threading.Lock()
+        self.alive = True
+        self.heard_at = 0.0
+        self.requests = 0
+        self.device_uid = ""
         self.asleep: bool | None = None
         self._asleep_since = 0.0
         self.device_type = "normal"
@@ -145,6 +156,7 @@ class UstLink:
             client_id=f"app_{client_id}_{int(time.time()) % 100000}",
             clean_session=True,
             protocol=mqtt.MQTTv311,
+            reconnect_on_failure=False,
         )
         ctx = ssl.create_default_context()
         ctx.load_verify_locations(cafile=str(assets / "ust_ca.pem"))
@@ -156,6 +168,7 @@ class UstLink:
         )
         ready: queue.Queue[bool] = queue.Queue()
         self._mqtt.on_message = self._on_message
+        self._mqtt.on_disconnect = self._on_disconnect
         self._mqtt.on_subscribe = lambda *_args: ready.put(True)
         self._mqtt.connect(*BROKER, keepalive=30)
         self._mqtt.loop_start()
@@ -166,12 +179,28 @@ class UstLink:
             self.close()
             raise TimeoutError("UST subscription timed out") from None
 
+    def _on_disconnect(self, *_args: object) -> None:
+        self.alive = False
+        self.wake()
+
     def _on_message(self, _client: object, _userdata: object, message: Any) -> None:
         try:
             payload = json.loads(message.payload)
         except ValueError:
             return
+        if not isinstance(payload, dict):
+            return
+        self.heard_at = time.monotonic()
+        self._note_state(payload)
+        while self._inbox.qsize() >= MAX_INBOX:
+            self._next(0)
         self._inbox.put(payload)
+
+    def register(self, device_uid: str) -> None:
+        """Announce this client and ask for the monitor state."""
+        self.device_uid = device_uid
+        self.publish("register", full=True, own=True)
+        self.publish("sub-device-state", {"devid": [device_uid]}, full=True)
 
     def publish(
         self, command: str, content: dict | None = None, *, full: bool = False, own: bool = False
@@ -179,59 +208,80 @@ class UstLink:
         topic = self._own_topic if own else UST_TOPIC
         self._mqtt.publish(topic, ust_message(command, self.client_id, content, full=full))
 
-    def wait_for_state(self, device_uid: str, timeout: float) -> None:
+    def wait_for_state(self, timeout: float, stopped: Callable[[], bool] = _never) -> None:
         """Allow registration to finish early when the monitor state is known."""
         deadline = time.monotonic() + timeout
-        while self.asleep is None and not self._closing:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or self._next(remaining, device_uid) is None:
-                break
+        with self._lock:
+            while self.asleep is None and self.alive and not stopped():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or self._next(remaining) is None:
+                    break
 
     def connect(
-        self, device_uid: str, make_request: Callable[[], dict[str, Any]], timeout: float
+        self, make_request: Callable[[], dict[str, Any]], timeout: float,
+        stopped: Callable[[], bool] = _never, *, asked_at: float | None = None,
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """Request a session.
+
+        For a reused connection, asked_at is when it last registered. The request
+        gives up early if the service has been silent since then.
+        """
+        with self._lock:
+            return self._connect(make_request, timeout, stopped, asked_at)
+
+    def _connect(
+        self, make_request: Callable[[], dict[str, Any]], timeout: float,
+        stopped: Callable[[], bool], asked_at: float | None,
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
         deadline = time.monotonic() + timeout
         requests: dict[str, dict[str, Any]] = {}
-        while self._next(0, device_uid) is not None:
+        self.requests = 0
+
+        def waiting() -> bool:
+            return self.alive and not stopped()
+
+        while self._next(0) is not None:
             pass
-        while not self._closing and time.monotonic() < deadline:
+        while waiting() and time.monotonic() < deadline:
             request = make_request() | {
                 "devType": self.device_type,
                 "devSubState": "sleep" if self.asleep else "awakened",
             }
             requests[request["session-flag"]] = request
+            self.requests = len(requests)
             self.publish("p2pconnect", request)
             was_asleep = self.asleep
             wait = FIRST_ANSWER_TIMEOUT if len(requests) == 1 and self.asleep else ANSWER_TIMEOUT
             until = min(deadline, time.monotonic() + wait)
-            while not self._closing and (left := until - time.monotonic()) > 0:
-                if answer := self._read_answer(left, device_uid, requests, request):
+            while waiting() and (left := until - time.monotonic()) > 0:
+                if answer := self._read_answer(left, requests, request):
                     return answer
                 if self.asleep and not was_asleep:
                     break
+            if asked_at is not None and self.heard_at < asked_at:
+                return None
             # A recently closed session can leave the monitor marked as awake.
             # Retry once before waiting for a state change that may take 35 s.
             if not self.asleep and len(requests) == 1:
                 continue
             if not self.asleep:
                 until = min(deadline, time.monotonic() + AWAKE_TIMEOUT)
-                while not self._closing and not self.asleep:
+                while waiting() and not self.asleep:
                     if (left := until - time.monotonic()) <= 0:
                         break
-                    if answer := self._read_answer(left, device_uid, requests, request):
+                    if answer := self._read_answer(left, requests, request):
                         return answer
-            while not self._closing and self.asleep:
+            while waiting() and self.asleep:
                 if (left := self._asleep_since + SETTLE - time.monotonic()) <= 0:
                     break
-                if answer := self._read_answer(left, device_uid, requests, request):
+                if answer := self._read_answer(left, requests, request):
                     return answer
         return None
 
     def _read_answer(
-        self, timeout: float, device_uid: str, requests: dict[str, dict[str, Any]],
-        current: dict[str, Any],
+        self, timeout: float, requests: dict[str, dict[str, Any]], current: dict[str, Any],
     ) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        message = self._next(timeout, device_uid)
+        message = self._next(timeout)
         if message and message.get("header", {}).get("command") == "p2pconnect":
             answer = message.get("content") or {}
             flag = answer.get("session-flag") or current["session-flag"]
@@ -239,35 +289,37 @@ class UstLink:
                 return requests[flag], answer
         return None
 
-    def _next(self, timeout: float, device_uid: str) -> dict[str, Any] | None:
+    def _next(self, timeout: float) -> dict[str, Any] | None:
         try:
-            message = self._inbox.get(timeout=timeout) if timeout else self._inbox.get_nowait()
+            return self._inbox.get(timeout=timeout) if timeout else self._inbox.get_nowait()
         except queue.Empty:
             return None
-        command = message.get("header", {}).get("command")
+
+    def _note_state(self, message: dict[str, Any]) -> None:
+        command = (message.get("header") or {}).get("command")
         content = message.get("content") or {}
         state = content.get("state-s")
         asleep = None
-        if command == "device-state" and content.get("devid") == device_uid:
+        if command == "device-state" and content.get("devid") == self.device_uid:
             asleep = {"aonline": True, "aoffline": False}.get(state)
         elif command == "sub-device-state" and isinstance(state, dict):
-            if device_uid in (state.get("aonline") or ()):
+            if self.device_uid in (state.get("aonline") or ()):
                 asleep = True
-            elif device_uid in (state.get("aoffline") or ()):
+            elif self.device_uid in (state.get("aoffline") or ()):
                 asleep = False
             types = dict(zip(content.get("devices") or (), content.get("types") or ()))
-            self.device_type = types.get(device_uid) or self.device_type
+            self.device_type = types.get(self.device_uid) or self.device_type
         if asleep is not None:
             if asleep and self.asleep is False:
                 self._asleep_since = time.monotonic()
             self.asleep = asleep
-        return message
 
-    def abort(self) -> None:
-        self._closing = True
+    def wake(self) -> None:
+        """Let a waiting request notice that it was stopped."""
         self._inbox.put({})
 
     def close(self) -> None:
-        self.abort()
+        self.alive = False
+        self.wake()
         self._mqtt.disconnect()
         self._mqtt.loop_stop()

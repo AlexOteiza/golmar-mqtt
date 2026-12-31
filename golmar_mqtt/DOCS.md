@@ -18,9 +18,9 @@ streams:
   golmar_door3: rtsp://127.0.0.1:19554/door3
 ```
 
-Use the MQTT-discovered Portal camera selector to choose Door1 or Door3. Switching stops the previous session and rejects requests for the unselected channel. This also applies to direct RTSP and HTTP clients. The selected channel is saved across restarts.
+Use the MQTT-discovered Portal camera selector to choose Door1 or Door3. Switching stops the previous video and rejects requests for the unselected channel. The panel connection stays open without video for 20 seconds after a switch, so the other door starts sooner. The video session sensor shows `standby` during that time. This also applies to direct RTSP and HTTP clients. The selected channel is saved across restarts.
 
-Video startup uses valid cached credentials while refreshing them in the background. Transient failures before the first frame are retried once. The last image for each door is retained by the local MQTT broker so it remains available after restarts. These images may contain personal information and can be removed from the broker by clearing the corresponding snapshot topics.
+Video startup uses valid cached credentials while refreshing them in the background. Transient failures before the first frame are retried once. The app stays connected to the G2Call+ session service between videos. The log shows how long each startup step took. The last image for each door is retained by the local MQTT broker so it remains available after restarts. These images may contain personal information and can be removed from the broker by clearing the corresponding snapshot topics.
 
 Open the selected stream in go2rtc, or use a Home Assistant Generic Camera with `http://127.0.0.1:19554/door1.ts` or `http://127.0.0.1:19554/door3.ts` as its stream source. Keep playback on demand. Preloading a stream or requesting a live thumbnail also starts playback. The add-on listens on loopback. Viewers of the selected channel share the session. The session limit is 90 seconds. Allow the panel time to return to standby between requests.
 
