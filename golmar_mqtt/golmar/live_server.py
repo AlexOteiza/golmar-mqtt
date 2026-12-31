@@ -315,9 +315,11 @@ class LiveServer:
                     if (self._closing or self._held or failures == 2
                             or isinstance(err, JusAuthError)):
                         raise
+                    steps = self._session.startup if self._session is not None else {}
                     self._session = None
-                    _LOGGER.warning("Door%d startup failed (%s); retrying", self._channel,
-                                    str(err) if isinstance(err, LiveError) else type(err).__name__)
+                    _LOGGER.warning("Door%d startup failed (%s); retrying %s", self._channel,
+                                    str(err) if isinstance(err, LiveError) else type(err).__name__,
+                                    steps)
                     await asyncio.sleep(0 if reused else RETRY_DELAY)
                     if self._closing:
                         return
